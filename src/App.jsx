@@ -15,9 +15,18 @@ function App() {
   const [horaInicio, setHoraInicio] = useState(null);
   const [mostrarConfirmacion, setMostrarConfirmacion] = useState(false);
   const [alertas, setAlertas] = useState([]);
-  const [errorJefe, setErrorJefe] = useState(""); // para ver errores en pantalla
+  const [registros, setRegistros] = useState([]);
+  const [reportes, setReportes] = useState([]); // ← NUEVO
+  const [errorJefe, setErrorJefe] = useState("");
+  const [tick, setTick] = useState(0); // ← NUEVO: reloj para actualizar tiempos
 
-  // Detectar sesión + leer el ROL
+  // Reloj: fuerza re-render cada 30s para que "hace X min" se actualice solo
+  useEffect(() => {
+    if (rol !== "jefe") return;
+    const id = setInterval(() => setTick(t => t + 1), 30000);
+    return () => clearInterval(id);
+  }, [rol]);
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
@@ -34,38 +43,64 @@ function App() {
     return () => unsubscribe();
   }, []);
 
-  // JEFE: escuchar alertas SIN orderBy (evita el índice compuesto)
+  // JEFE: escuchar alertas + registros + reportes de vida
   useEffect(() => {
     if (rol !== "jefe") return;
-    const q = query(collection(db, "alertas"), where("resuelta", "==", false), limit(20));
-    const unsub = onSnapshot(q,
-      (snapshot) => {
-        // Ordenar en el FRONTEND (no en la base de datos)
-        const lista = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        lista.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0));
-        setAlertas(lista);
-        setErrorJefe("");
+
+    const unsub1 = onSnapshot(query(collection(db, "alertas"), where("resuelta", "==", false), limit(20)),
+      (snap) => {
+        const l = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0));
+        setAlertas(l); setErrorJefe("");
       },
-      (error) => {
-        console.error("Error en consulta de alertas:", error);
-        setErrorJefe("⚠️ Error al leer alertas: " + error.message);
+      (e) => setErrorJefe("⚠️ " + e.message)
+    );
+
+    const unsub2 = onSnapshot(query(collection(db, "registros"), limit(100)),
+      (snap) => {
+        const l = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0));
+        setRegistros(l);
       }
     );
-    return () => unsub();
+
+    const unsub3 = onSnapshot(query(collection(db, "reportes_vida"), limit(50)),
+      (snap) => {
+        const l = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0));
+        setReportes(l);
+      }
+    );
+
+    return () => { unsub1(); unsub2(); unsub3(); };
   }, [rol]);
 
+  // Calcular quién está adentro ahora (último movimiento por guardia)
+  const estadoGuardias = {};
+  registros.forEach(r => {
+    if (!estadoGuardias[r.guardiaEmail]) estadoGuardias[r.guardiaEmail] = r;
+  });
+  const enTurno = Object.values(estadoGuardias).filter(r => r.tipo === "ingreso");
+  const fueraTurno = Object.values(estadoGuardias).filter(r => r.tipo === "egreso");
+
+  // Último reporte de vida por guardia
+  const ultimoReporte = {};
+  reportes.forEach(r => {
+    if (!ultimoReporte[r.guardiaEmail]) ultimoReporte[r.guardiaEmail] = r;
+  });
+
+  const horasDesde = (ts) => {
+    if (!ts?.toDate) return null;
+    return (Date.now() - ts.toDate().getTime()) / 3600000;
+  };
+
   const manejarLogin = async (e) => {
-    e.preventDefault();
-    setMensaje("");
+    e.preventDefault(); setMensaje("");
     try {
       if (modo === "registro") {
         const cred = await createUserWithEmailAndPassword(auth, email, password);
-        await setDoc(doc(db, "guardias", cred.user.uid), {
-          nombre, email, rol: "guardia",
-          createdAt: serverTimestamp()
-        });
-        setMensaje("✅ Registro exitoso");
-        setModo("login");
+        await setDoc(doc(db, "guardias", cred.user.uid), { nombre, email, rol: "guardia", createdAt: serverTimestamp() });
+        setMensaje("✅ Registro exitoso"); setModo("login");
       } else {
         await signInWithEmailAndPassword(auth, email, password);
       }
@@ -77,7 +112,7 @@ function App() {
   const iniciarTurno = async () => {
     await addDoc(collection(db, "registros"), { guardiaEmail: usuario.email, tipo: "ingreso", hora: serverTimestamp(), estado: "activo" });
     setTurnoActivo(true); setHoraInicio(new Date().toLocaleTimeString());
-    setMensaje("🟢 Turno iniciado. Guardado en la base de datos.");
+    setMensaje("🟢 Turno iniciado.");
   };
 
   const finalizarTurno = async () => {
@@ -87,7 +122,7 @@ function App() {
 
   const activarPanico = async () => {
     setMostrarConfirmacion(false); setMensaje("📡 Obteniendo GPS...");
-    if (!navigator.geolocation) { setMensaje("❌ Este dispositivo no tiene GPS"); return; }
+    if (!navigator.geolocation) { setMensaje("❌ Sin GPS"); return; }
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
@@ -96,10 +131,10 @@ function App() {
             latitud: pos.coords.latitude, longitud: pos.coords.longitude,
             precisionMetros: Math.round(pos.coords.accuracy), hora: serverTimestamp(), resuelta: false
           });
-          setMensaje("🚨 ¡ALERTA ENVIADA A LA CENTRAL!");
-        } catch (err) { setMensaje("❌ Error al guardar: " + err.message); }
+          setMensaje("🚨 ¡ALERTA ENVIADA!");
+        } catch (err) { setMensaje("❌ " + err.message); }
       },
-      (err) => setMensaje("❌ No se pudo obtener GPS: " + err.message),
+      (err) => setMensaje("❌ " + err.message),
       { enableHighAccuracy: true, timeout: 10000 }
     );
   };
@@ -111,11 +146,12 @@ function App() {
 
   const resolverAlerta = async (id) => {
     await updateDoc(doc(db, "alertas", id), { resuelta: true, resueltaPor: usuario.email });
-    setMensaje("✅ Alerta marcada como resuelta.");
+    setMensaje("✅ Alerta resuelta.");
   };
 
   const inputStyle = { width: "90%", padding: "12px", margin: "10px 0", borderRadius: "8px", border: "1px solid #4CAF50", backgroundColor: "#333", color: "white" };
   const btnStyle = (bg) => ({ padding: "20px", fontSize: "16px", backgroundColor: bg, color: "white", border: "none", borderRadius: "8px", cursor: "pointer", fontWeight: "bold" });
+  const card = (border) => ({ backgroundColor: "#2a2a2a", borderLeft: `5px solid ${border}`, borderRadius: "8px", padding: "15px", marginBottom: "10px" });
 
   // ============ LOGIN ============
   if (!usuario) {
@@ -139,29 +175,87 @@ function App() {
     );
   }
 
-  // ============ PANEL DEL JEFE ============
+  // ============ PANEL DEL JEFE (DASHBOARD) ============
   if (rol === "jefe") {
     return (
       <div style={{ padding: "20px", fontFamily: "Arial", backgroundColor: "#1a1a1a", color: "white", minHeight: "100vh" }}>
-        <h1 style={{ color: "#ff9800", textAlign: "center" }}>👔 Panel del Jefe</h1>
-        <p style={{ textAlign: "center" }}>👤 {usuario.email}</p>
+        <h1 style={{ color: "#ff9800", textAlign: "center", margin: "10px 0" }}>👔 Panel del Jefe</h1>
+        <p style={{ textAlign: "center", color: "#aaa", margin: "0 0 20px" }}>👤 {usuario.email} | 🕐 {new Date().toLocaleString("es-AR")}</p>
         {errorJefe && <p style={{ textAlign: "center", color: "#ff1744" }}>{errorJefe}</p>}
-        <div style={{ maxWidth: "600px", margin: "0 auto" }}>
-          <h2 style={{ color: alertas.length > 0 ? "#ff1744" : "#4CAF50" }}>
-            {alertas.length > 0 ? `🚨 ALERTAS ACTIVAS (${alertas.length})` : "✅ Sin alertas activas"}
-          </h2>
-          {alertas.map(a => (
-            <div key={a.id} style={{ backgroundColor: "#2a2a2a", border: "2px solid #ff1744", borderRadius: "12px", padding: "20px", marginBottom: "15px" }}>
-              <p style={{ fontSize: "18px", fontWeight: "bold", color: "#ff1744" }}>🚨 PÁNICO de {a.guardiaEmail}</p>
-              <p>📍 Lat: {a.latitud?.toFixed(5)} | Lng: {a.longitud?.toFixed(5)} (±{a.precisionMetros}m)</p>
-              <p>🕐 {a.hora?.toDate ? a.hora.toDate().toLocaleString("es-AR") : "..."}</p>
-              <div style={{ display: "flex", gap: "10px", marginTop: "10px", flexWrap: "wrap" }}>
-                <a href={`https://www.google.com/maps?q=${a.latitud},${a.longitud}`} target="_blank" rel="noreferrer" style={{ ...btnStyle("#2196F3"), textDecoration: "none", display: "inline-block" }}>🗺️ VER EN MAPA</a>
-                <button onClick={() => resolverAlerta(a.id)} style={btnStyle("#4CAF50")}>✅ RESUELTA</button>
+
+        {/* GRID: 2 columnas en compu, 1 en celular */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "20px", maxWidth: "1200px", margin: "0 auto" }}>
+
+          {/* ===== COLUMNA IZQUIERDA: GUARDIAS ===== */}
+          <div>
+            <h2 style={{ color: "#4CAF50", borderBottom: "2px solid #444", paddingBottom: "8px" }}>
+              🛡️ En Turno Ahora ({enTurno.length})
+            </h2>
+            {enTurno.length === 0 ? (
+              <p style={{ color: "#888", padding: "15px" }}>Ningún guardia adentro</p>
+            ) : enTurno.map(g => {
+              const rep = ultimoReporte[g.guardiaEmail];
+              const hs = horasDesde(rep?.hora);
+              const sinReporte = hs === null || hs > 2;
+              return (
+                <div key={g.id} style={{ ...card(sinReporte ? "#ff1744" : "#4CAF50"), border: sinReporte ? "2px solid #ff1744" : "none" }}>
+                  <p style={{ margin: 0, fontWeight: "bold", fontSize: "16px" }}>🟢 {g.guardiaEmail}</p>
+                  <p style={{ margin: "5px 0", fontSize: "13px", color: "#aaa" }}>
+                    🕐 Ingreso: {g.hora?.toDate ? g.hora.toDate().toLocaleString("es-AR") : "..."}
+                  </p>
+                  <p style={{ margin: 0, fontSize: "13px", color: sinReporte ? "#ff1744" : "#4CAF50", fontWeight: sinReporte ? "bold" : "normal" }}>
+                    {sinReporte ? "⚠️ SIN REPORTE DE VIDA" : `✅ Reporte hace ${hs.toFixed(1)}h`}
+                  </p>
+                </div>
+              );
+            })}
+
+            <h2 style={{ color: "#888", borderBottom: "2px solid #444", paddingBottom: "8px", marginTop: "30px" }}>
+              📋 Últimos Movimientos
+            </h2>
+            {registros.slice(0, 10).map(r => (
+              <div key={r.id} style={{ display: "flex", justifyContent: "space-between", padding: "10px", borderBottom: "1px solid #333", fontSize: "13px" }}>
+                <span style={{ color: r.tipo === "ingreso" ? "#4CAF50" : "#f44336", fontWeight: "bold" }}>
+                  {r.tipo === "ingreso" ? "🟢 INGRESO" : "🔴 EGRESO"}
+                </span>
+                <span style={{ color: "#ccc" }}>{r.guardiaEmail}</span>
+                <span style={{ color: "#888" }}>{r.hora?.toDate ? r.hora.toDate().toLocaleTimeString("es-AR") : "..."}</span>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
+
+          {/* ===== COLUMNA DERECHA: ALERTAS + REPORTES ===== */}
+          <div>
+            <h2 style={{ color: alertas.length > 0 ? "#ff1744" : "#4CAF50", borderBottom: "2px solid #444", paddingBottom: "8px" }}>
+              {alertas.length > 0 ? `🚨 ALERTAS ACTIVAS (${alertas.length})` : "✅ Sin alertas activas"}
+            </h2>
+            {alertas.map(a => (
+              <div key={a.id} style={{ backgroundColor: "#2a2a2a", border: "2px solid #ff1744", borderRadius: "12px", padding: "20px", marginBottom: "15px" }}>
+                <p style={{ fontSize: "18px", fontWeight: "bold", color: "#ff1744", margin: "0 0 10px" }}>🚨 PÁNICO de {a.guardiaEmail}</p>
+                <p style={{ margin: "5px 0" }}>📍 Lat: {a.latitud?.toFixed(5)} | Lng: {a.longitud?.toFixed(5)} (±{a.precisionMetros}m)</p>
+                <p style={{ margin: "5px 0" }}>🕐 {a.hora?.toDate ? a.hora.toDate().toLocaleString("es-AR") : "..."}</p>
+                <div style={{ display: "flex", gap: "10px", marginTop: "15px", flexWrap: "wrap" }}>
+                  <a href={`https://www.google.com/maps?q=${a.latitud},${a.longitud}`} target="_blank" rel="noreferrer" style={{ ...btnStyle("#2196F3"), textDecoration: "none", display: "inline-block" }}>🗺️ VER EN MAPA</a>
+                  <button onClick={() => resolverAlerta(a.id)} style={btnStyle("#4CAF50")}>✅ RESUELTA</button>
+                </div>
+              </div>
+            ))}
+
+            <h2 style={{ color: "#2196F3", borderBottom: "2px solid #444", paddingBottom: "8px", marginTop: "30px" }}>
+              ✅ Reportes de Vida
+            </h2>
+            {reportes.length === 0 ? (
+              <p style={{ color: "#888", padding: "15px" }}>Ningún reporte aún</p>
+            ) : reportes.slice(0, 15).map(r => (
+              <div key={r.id} style={{ display: "flex", justifyContent: "space-between", padding: "10px", borderBottom: "1px solid #333", fontSize: "13px" }}>
+                <span style={{ color: "#4CAF50", fontWeight: "bold" }}>✅ OK</span>
+                <span style={{ color: "#ccc" }}>{r.guardiaEmail}</span>
+                <span style={{ color: "#888" }}>{r.hora?.toDate ? r.hora.toDate().toLocaleTimeString("es-AR") : "..."}</span>
+              </div>
+            ))}
+          </div>
         </div>
+
         <div style={{ textAlign: "center", marginTop: "30px" }}>
           <button onClick={cerrarSesion} style={{ padding: "12px 24px", backgroundColor: "#666", color: "white", border: "none", borderRadius: "8px", cursor: "pointer" }}>🚪 Cerrar Sesión</button>
         </div>
