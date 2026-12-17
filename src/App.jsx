@@ -4,7 +4,7 @@ import { auth, db } from "./firebase";
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "firebase/auth";
 import { doc, setDoc, getDoc, getDocs, serverTimestamp, collection, addDoc, updateDoc, query, where, orderBy, onSnapshot, limit, Timestamp } from "firebase/firestore";
 
-/* ===== SENTINEL · Control de Guardias · horas en hh:mm (base 60) ===== */
+/* ===== SENTINEL · Control de Guardias · Excel profesional: día → subtotal → total general ===== */
 
 const REPORTE_HS = 2;
 const TOLERANCIA_HS = 0.5;
@@ -114,6 +114,7 @@ body{background:var(--bg);color:var(--text);font-family:'Chakra Petch',system-ui
 .tbl th{font-size:10px;letter-spacing:.14em;color:var(--muted);text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}
 .tbl td{padding:8px 6px;border-bottom:1px solid rgba(30,48,80,.5)}
 .tbl tr:hover td{background:rgba(56,189,248,.05)}
+.tbl tfoot td{border-top:2px solid var(--green2);border-bottom:none;font-weight:700;color:var(--green);padding:10px 6px}
 .mut{color:var(--muted)}.amber{color:var(--amber)}.green{color:var(--green)}.red{color:var(--red)}
 .empty{color:var(--muted);padding:18px;text-align:center;font-size:13px}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid rgba(30,48,80,.6);font-size:12.5px;flex-wrap:wrap}
@@ -140,12 +141,12 @@ const fH = ts => ts?.toDate ? ts.toDate().toLocaleTimeString("es-AR", { hour: "2
 const fF = ts => ts?.toDate ? ts.toDate().toLocaleString("es-AR", { hour12: false }) : "—";
 const fFecha = k => { const [y, m, d] = k.split("-"); return `${d}/${m}/${y}`; };
 const hsDesde = ts => ts?.toDate ? (Date.now() - ts.toDate().getTime()) / 3600000 : null;
-/* horas decimales -> hh:mm de base 60 (0.72h -> 0:43) */
 const fmtHoras = hs => { const t = Math.max(0, Math.round((hs || 0) * 60)); return `${Math.floor(t / 60)}:${pad(t % 60)}`; };
 const fmtDur = hs => { const m = Math.max(0, Math.round(hs * 60)); return `${Math.floor(m / 60)}h ${pad(m % 60)}m`; };
 const esHoy = ts => ts?.toDate && diaKey(ts.toDate()) === hoyKey();
-const diaExcel = hs => (hs || 0) / 24; /* fracción de día: Excel lo muestra [h]:mm y lo suma */
+const diaExcel = hs => (hs || 0) / 24;
 
+/* días → renglones por objetivo (extras repartidas en orden hasta superar la jornada) */
 function calcular(regs, desde, hasta, jornada) {
   const por = {};
   regs.forEach(r => {
@@ -158,21 +159,35 @@ function calcular(regs, desde, hasta, jornada) {
   });
   const out = [];
   Object.entries(por).forEach(([email, g]) => {
-    let tMs = 0, eMs = 0; const detalle = []; const objs = new Set();
+    let tMs = 0, eMs = 0; const dias = []; const objs = new Set();
     Object.keys(g.dias).sort().forEach(k => {
       const ev = g.dias[k].sort((a, b) => a.hora.seconds - b.hora.seconds);
-      let ms = 0, ing = null, first = null, last = null, obj = "";
+      const segs = []; const porObj = {};
       ev.forEach(r => {
-        if (r.objetivo) { obj = r.objetivo; objs.add(r.objetivo); }
-        if (r.tipo === "ingreso") { ing = r.hora.toDate().getTime(); first ||= fH(r.hora); }
-        else if (r.tipo === "egreso" && ing !== null) { ms += r.hora.toDate().getTime() - ing; last = fH(r.hora); ing = null; }
+        const ob = r.objetivo || "Sin objetivo";
+        const s = (porObj[ob] ||= { objetivo: ob, ms: 0, first: null, last: null, open: null, enCurso: false, orden: segs.length });
+        if (!segs.includes(s)) segs.push(s);
+        objs.add(ob);
+        if (r.tipo === "ingreso") { if (s.open === null) { s.open = r.hora.toDate().getTime(); s.first ||= fH(r.hora); } }
+        else if (r.tipo === "egreso" && s.open !== null) { s.ms += r.hora.toDate().getTime() - s.open; s.last = fH(r.hora); s.open = null; }
       });
-      if (ing !== null) { ms += Date.now() - ing; last = "EN CURSO"; }
-      const extra = Math.max(0, ms - jornada * 3600000);
-      tMs += ms; eMs += extra;
-      detalle.push({ dia: k, objetivo: obj, ingreso: first || "—", egreso: last || "—", hs: ms / 3600000, extra: extra / 3600000, enCurso: ing !== null });
+      segs.forEach(s => { if (s.open !== null) { s.ms += Date.now() - s.open; s.last = "EN CURSO"; s.enCurso = true; s.first ||= "—"; } });
+      segs.sort((a, b) => a.orden - b.orden);
+      const dayMs = segs.reduce((a, s) => a + s.ms, 0);
+      const jMs = jornada * 3600000;
+      let acc = 0;
+      const rows = segs.map(s => {
+        const antes = Math.max(0, acc - jMs);
+        acc += s.ms;
+        const despues = Math.max(0, acc - jMs);
+        const extra = despues - antes;
+        return { dia: k, objetivo: s.objetivo, ingreso: s.first || "—", egreso: s.last || "—", hs: s.ms / 3600000, extra: extra / 3600000, enCurso: s.enCurso };
+      });
+      const dayExtra = Math.max(0, dayMs - jMs);
+      tMs += dayMs; eMs += dayExtra;
+      dias.push({ dia: k, rows, totalHs: dayMs / 3600000, totalExtra: dayExtra / 3600000, multi: rows.length > 1 });
     });
-    out.push({ email, nombre: g.nombre, objetivos: [...objs].join(" / "), totalHs: tMs / 3600000, extraHs: eMs / 3600000, detalle });
+    out.push({ email, nombre: g.nombre, objetivos: [...objs].join(" / "), totalHs: tMs / 3600000, extraHs: eMs / 3600000, dias, detalle: dias.flatMap(d => d.rows) });
   });
   return out.sort((a, b) => a.nombre.localeCompare(b.nombre));
 }
@@ -189,15 +204,46 @@ function hoja(filas, colsHora, anchos) {
   return ws;
 }
 
+/* Libro profesional: HORAS POR DIA (día → total día → subtotal guardia → total general) + RESUMEN con fórmulas SUM */
 function descargarXLSX(nombre, liq) {
-  const resumen = [["GUARDIA", "DÍAS TRABAJADOS", "HORAS (hh:mm)", "HORAS EXTRA (hh:mm)", "OBJETIVOS"]];
-  liq.forEach(l => resumen.push([l.nombre, l.detalle.length, diaExcel(l.totalHs), diaExcel(l.extraHs), l.objetivos]));
-  resumen.push(["TOTAL", liq.reduce((s, l) => s + l.detalle.length, 0), diaExcel(liq.reduce((s, l) => s + l.totalHs, 0)), diaExcel(liq.reduce((s, l) => s + l.extraHs, 0)), ""]);
-  const detalle = [["FECHA", "GUARDIA", "OBJETIVO", "ENTRADA", "SALIDA", "HORAS (hh:mm)", "EXTRA (hh:mm)", "ESTADO"]];
-  liq.forEach(l => l.detalle.forEach(d => detalle.push([fFecha(d.dia), l.nombre, d.objetivo, d.ingreso, d.egreso, diaExcel(d.hs), diaExcel(d.extra), d.enCurso ? "EN CURSO" : "CERRADO"])));
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, hoja(resumen, [2, 3], [30, 16, 15, 18, 44]), "RESUMEN");
-  XLSX.utils.book_append_sheet(wb, hoja(detalle, [5, 6], [12, 30, 30, 10, 10, 14, 14, 11]), "DETALLE POR DIA");
+  const ops = [];
+  const det = [["FECHA", "GUARDIA", "OBJETIVO", "ENTRADA", "SALIDA", "HORAS (hh:mm)", "EXTRA (hh:mm)", "ESTADO"]];
+  const subGuardias = [];
+  liq.forEach(l => {
+    const celdasGuardia = [];
+    l.dias.forEach(d => {
+      const inicio = det.length + 1;
+      d.rows.forEach(r => det.push([fFecha(d.dia), l.nombre, r.objetivo, r.ingreso, r.egreso, diaExcel(r.hs), diaExcel(r.extra), r.enCurso ? "EN CURSO" : "CERRADO"]));
+      if (d.multi) {
+        const fin = det.length;
+        det.push([fFecha(d.dia), l.nombre, "TOTAL DÍA", "", "", null, null, ""]);
+        const ri = det.length - 1;
+        ops.push({ r: ri, c: 5, f: `SUM(F${inicio}:F${fin})` }, { r: ri, c: 6, f: `SUM(G${inicio}:G${fin})` });
+        celdasGuardia.push(`F${ri + 1}`);
+      } else celdasGuardia.push(`F${inicio}`);
+    });
+    det.push(["SUBTOTAL", l.nombre, `${l.dias.length} día(s)`, "", "", null, null, ""]);
+    const ri = det.length - 1;
+    ops.push({ r: ri, c: 5, f: celdasGuardia.join("+") }, { r: ri, c: 6, f: celdasGuardia.join("+").replace(/F/g, "G") });
+    subGuardias.push(`F${ri + 1}`);
+  });
+  det.push(["TOTAL GENERAL", "", `${liq.length} guardia(s)`, "", "", null, null, ""]);
+  const riG = det.length - 1;
+  ops.push({ r: riG, c: 5, f: subGuardias.join("+") }, { r: riG, c: 6, f: subGuardias.join("+").replace(/F/g, "G") });
+  const wsD = hoja(det, [5, 6], [12, 28, 30, 10, 12, 14, 14, 12]);
+  ops.forEach(o => { wsD[XLSX.utils.encode_cell({ r: o.r, c: o.c })] = { t: "n", f: o.f, z: "[h]:mm" }; });
+  XLSX.utils.book_append_sheet(wb, wsD, "HORAS POR DIA");
+
+  const res = [["GUARDIA", "DÍAS TRABAJADOS", "HORAS (hh:mm)", "HORAS EXTRA (hh:mm)", "OBJETIVOS"]];
+  liq.forEach(l => res.push([l.nombre, l.dias.length, diaExcel(l.totalHs), diaExcel(l.extraHs), l.objetivos]));
+  res.push(["TOTAL GENERAL", liq.reduce((s, l) => s + l.dias.length, 0), null, null, ""]);
+  const wsR = hoja(res, [2, 3], [30, 16, 15, 18, 46]);
+  const rT = res.length - 1;
+  wsR[XLSX.utils.encode_cell({ r: rT, c: 2 })] = { t: "n", f: `SUM(C2:C${rT})`, z: "[h]:mm" };
+  wsR[XLSX.utils.encode_cell({ r: rT, c: 3 })] = { t: "n", f: `SUM(D2:D${rT})`, z: "[h]:mm" };
+  wsR["!autofilter"] = { ref: `A1:E${rT}` };
+  XLSX.utils.book_append_sheet(wb, wsR, "RESUMEN");
   XLSX.writeFile(wb, nombre);
 }
 
@@ -491,7 +537,7 @@ export default function App() {
             <button className="btn red big" onClick={() => setConfirmar(true)} style={{ background: "linear-gradient(135deg,#ff3b5c,#b91c3c)" }}><span>🚨</span>PÁNICO</button>
           </div>
 
-          <div className="h2">⏱️ <b>Mis horas trabajadas</b> <span className="mut" style={{ fontSize: 10 }}>· formato h:mm (60 min = 1 h)</span></div>
+          <div className="h2">⏱️ <b>Mis horas trabajadas</b> <span className="mut" style={{ fontSize: 10 }}>· h:mm (60 min = 1 h)</span></div>
           <div className="card bar" style={{ margin: 0 }}>
             <label>DESDE</label><input className="inp" type="date" value={rango.desde} onChange={e => setRango({ ...rango, desde: e.target.value })} />
             <label>HASTA</label><input className="inp" type="date" value={rango.hasta} onChange={e => setRango({ ...rango, hasta: e.target.value })} />
@@ -499,10 +545,13 @@ export default function App() {
           </div>
           <div className="card" style={{ marginTop: 14, padding: 6 }}>
             {!misHoras || misHoras.detalle.length === 0 ? <p className="empty">Sin turnos en ese rango.</p> : (
-              <table className="tbl"><thead><tr><th>FECHA</th><th>OBJETIVO</th><th>ING.</th><th>EG.</th><th>HORAS</th><th>EXTRA</th></tr></thead>
-                <tbody>{misHoras.detalle.map(d => (
-                  <tr key={d.dia}><td className="mono">{fFecha(d.dia)}</td><td>{d.objetivo || "—"}</td><td className="mono green">{d.ingreso}</td><td className="mono red">{d.egreso}</td><td className="mono">{fmtHoras(d.hs)}</td><td className="mono amber">{d.extra > 0 ? "+" + fmtHoras(d.extra) : "—"}</td></tr>
-                ))}</tbody></table>
+              <table className="tbl">
+                <thead><tr><th>FECHA</th><th>OBJETIVO</th><th>ING.</th><th>EG.</th><th>HORAS</th><th>EXTRA</th></tr></thead>
+                <tbody>{misHoras.detalle.map((d, i) => (
+                  <tr key={d.dia + d.objetivo + i}><td className="mono">{fFecha(d.dia)}</td><td>{d.objetivo || "—"}</td><td className="mono green">{d.ingreso}</td><td className="mono red">{d.egreso}</td><td className="mono">{fmtHoras(d.hs)}</td><td className="mono amber">{d.extra > 0 ? "+" + fmtHoras(d.extra) : "—"}</td></tr>
+                ))}</tbody>
+                <tfoot><tr><td colSpan={4}>TOTAL DEL RANGO · {misHoras.dias.length} día(s)</td><td className="mono">{fmtHoras(misHoras.totalHs)}</td><td className="mono amber">{misHoras.extraHs > 0 ? "+" + fmtHoras(misHoras.extraHs) : "—"}</td></tr></tfoot>
+              </table>
             )}
           </div>
         </div>
