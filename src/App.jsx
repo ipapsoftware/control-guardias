@@ -3,356 +3,501 @@ import { auth, db } from "./firebase";
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "firebase/auth";
 import { doc, setDoc, getDoc, serverTimestamp, collection, addDoc, updateDoc, query, where, onSnapshot, limit } from "firebase/firestore";
 
-function App() {
+/* ============ SENTINEL · Control de Guardias · Tablero multi-objetivo ============ */
+
+const CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap');
+:root{--bg:#060a10;--bg2:#0b1220;--surf:#101a2b;--surf2:#16233a;--line:#1e3050;
+--green:#3ddc84;--green2:#16a34a;--amber:#ffb020;--red:#ff3b5c;--blue:#38bdf8;--violet:#8b7bff;
+--text:#e8f0ff;--muted:#8fa3c0}
+*{box-sizing:border-box}html,body,#root{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--text);font-family:'Chakra Petch',system-ui,sans-serif}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-track{background:var(--bg2)}
+::-webkit-scrollbar-thumb{background:var(--line);border-radius:8px;border:2px solid var(--bg2)}
+::-webkit-scrollbar-thumb:hover{background:var(--green2)}
+.app{min-height:100vh;background:
+ radial-gradient(900px 420px at 15% -10%,rgba(61,220,132,.10),transparent 60%),
+ radial-gradient(900px 420px at 85% -10%,rgba(56,189,248,.09),transparent 60%),
+ repeating-linear-gradient(0deg,transparent 0 39px,rgba(30,48,80,.22) 39px 40px),
+ repeating-linear-gradient(90deg,transparent 0 39px,rgba(30,48,80,.22) 39px 40px),var(--bg)}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.topbar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+ padding:12px 20px;background:rgba(6,10,16,.9);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.topbar::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;
+ background:linear-gradient(90deg,var(--green),var(--blue),var(--amber),var(--red));opacity:.7}
+.logo{display:flex;align-items:center;gap:10px}
+.logo svg{filter:drop-shadow(0 0 8px rgba(61,220,132,.6))}
+.brand{font-weight:700;letter-spacing:.22em;font-size:18px}
+.brand small{display:block;letter-spacing:.3em;font-size:9px;color:var(--muted);font-weight:600}
+.clock{margin-left:auto;color:var(--green);font-size:13px;letter-spacing:.08em}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:11px;
+ letter-spacing:.12em;font-weight:700;border:1px solid var(--line);background:var(--surf)}
+.chip.jefe{color:var(--amber);border-color:rgba(255,176,32,.5)}
+.chip.guardia{color:var(--green);border-color:rgba(61,220,132,.5)}
+.chip.alert{color:var(--red);border-color:rgba(255,59,92,.6)}
+.wrap{max-width:1400px;margin:0 auto;padding:20px 18px 60px}
+.h2{font-size:13px;letter-spacing:.2em;font-weight:700;color:var(--muted);text-transform:uppercase;
+ border-bottom:1px solid var(--line);padding-bottom:8px;margin:22px 0 12px;display:flex;align-items:center;gap:8px}
+.h2 b{color:var(--text)}
+.card{background:linear-gradient(160deg,var(--surf),var(--surf2));border:1px solid var(--line);border-radius:14px;padding:16px;animation:rise .35s ease both}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:12px 14px;margin:0 0 16px}
+.bar label{font-size:10px;letter-spacing:.14em;color:var(--muted);font-weight:700}
+.inp,.sel{padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--text);
+ font-family:inherit;font-size:13px;outline:none;transition:border .2s,box-shadow .2s}
+.inp:focus,.sel:focus{border-color:var(--green);box-shadow:0 0 0 3px rgba(61,220,132,.15)}
+.inp[type=date]{color-scheme:dark}
+.sel{cursor:pointer}
+.btn{border:none;border-radius:12px;padding:14px 18px;font-family:inherit;font-weight:700;font-size:14px;
+ letter-spacing:.06em;color:#04140b;cursor:pointer;transition:transform .15s,box-shadow .2s,filter .2s}
+.btn:hover:not(:disabled){transform:translateY(-2px);filter:brightness(1.1)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn.green{background:linear-gradient(135deg,var(--green),#22c55e);box-shadow:0 6px 20px rgba(61,220,132,.25)}
+.btn.red{background:linear-gradient(135deg,var(--red),#e11d48);color:#fff;box-shadow:0 6px 20px rgba(255,59,92,.3)}
+.btn.blue{background:linear-gradient(135deg,var(--blue),#0ea5e9);color:#03202f;box-shadow:0 6px 20px rgba(56,189,248,.25)}
+.btn.amber{background:linear-gradient(135deg,var(--amber),#f59e0b);color:#241300;box-shadow:0 6px 20px rgba(255,176,32,.25)}
+.btn.ghost{background:var(--surf2);color:var(--muted);border:1px solid var(--line)}
+.btn.sm{padding:9px 14px;font-size:12px;border-radius:10px}
+.btn.big{padding:22px 12px;font-size:15px;display:flex;flex-direction:column;gap:8px;align-items:center}
+.btn.big span{font-size:26px}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:430px){.actions{grid-template-columns:1fr}}
+.board{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px}
+.obj{border:1px solid var(--line);border-left:4px solid var(--oc,var(--green));border-radius:14px;overflow:hidden;
+ background:linear-gradient(165deg,var(--surf),var(--surf2));animation:rise .35s ease both}
+.obj header{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line);background:rgba(255,255,255,.02)}
+.obj header h3{margin:0;font-size:14px;letter-spacing:.1em;color:var(--oc,var(--green));text-transform:uppercase;
+ flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.obj .body{max-height:360px;overflow-y:auto;padding:4px 12px}
+.g{padding:9px 4px;border-bottom:1px dashed rgba(30,48,80,.7)}
+.g:last-child{border:none}
+.g .n{font-weight:700;font-size:13px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.g .t{font-size:11.5px;color:var(--muted);margin-top:4px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.g.off{opacity:.55}
+.badge{font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;letter-spacing:.08em}
+.badge.red{background:rgba(255,59,92,.15);color:var(--red);border:1px solid rgba(255,59,92,.5)}
+.badge.warn{background:rgba(255,176,32,.12);color:var(--amber);border:1px solid rgba(255,176,32,.5)}
+.badge.ok{background:rgba(61,220,132,.12);color:var(--green);border:1px solid rgba(61,220,132,.45)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--red);display:inline-block;animation:pulse 1.1s infinite}
+.live{width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block;animation:pulse 1.6s infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(255,59,92,.55)}50%{box-shadow:0 0 0 8px rgba(255,59,92,0)}}
+.panic{border:1px solid rgba(255,59,92,.7);box-shadow:0 0 24px rgba(255,59,92,.18),inset 0 0 30px rgba(255,59,92,.06)}
+.banner{border-radius:14px;padding:18px;text-align:center;border:1px solid var(--line);margin-bottom:16px}
+.banner.on{background:linear-gradient(135deg,rgba(22,163,74,.25),rgba(61,220,132,.08));border-color:rgba(61,220,132,.5)}
+.banner.off{background:var(--surf)}
+.banner h3{margin:0;font-size:20px;letter-spacing:.14em}
+.scrim{position:fixed;inset:0;background:rgba(3,6,10,.86);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:100;padding:20px}
+.modal{max-width:420px;width:100%;border:2px solid var(--red);border-radius:16px;padding:26px;text-align:center;
+ background:linear-gradient(160deg,var(--surf),var(--surf2));box-shadow:0 0 60px rgba(255,59,92,.35);animation:rise .25s ease}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:120;padding:12px 22px;border-radius:12px;
+ background:var(--surf2);border:1px solid var(--green);color:var(--green);font-weight:700;font-size:14px;
+ box-shadow:0 10px 30px rgba(0,0,0,.5);animation:rise .25s ease;max-width:92vw;text-align:center}
+.toast.err{border-color:var(--red);color:var(--red)}
+.login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+.login .card{max-width:420px;width:100%;padding:34px;border-color:rgba(61,220,132,.35);box-shadow:0 0 60px rgba(61,220,132,.12)}
+.login h1{margin:0 0 4px;letter-spacing:.2em;font-size:24px;text-align:center}
+.login .sub{text-align:center;color:var(--muted);font-size:11px;letter-spacing:.28em;margin:0 0 24px}
+.login .inp{width:100%;margin:8px 0;padding:12px}
+.link{background:none;border:none;color:var(--blue);cursor:pointer;font-family:inherit;font-size:13px;text-decoration:underline}
+.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th{font-size:10px;letter-spacing:.14em;color:var(--muted);text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}
+.tbl td{padding:8px 6px;border-bottom:1px solid rgba(30,48,80,.5)}
+.tbl tr:hover td{background:rgba(56,189,248,.05)}
+.mut{color:var(--muted)}.amber{color:var(--amber)}.green{color:var(--green)}.red{color:var(--red)}
+.empty{color:var(--muted);padding:18px;text-align:center;font-size:13px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid rgba(30,48,80,.6);font-size:12.5px;flex-wrap:wrap}
+.row:last-child{border:none}
+.tag{font-weight:700;letter-spacing:.08em;font-size:11px}
+.tag.in{color:var(--green)}.tag.out{color:var(--red)}
+details.act{margin-top:20px}
+details.act summary{cursor:pointer;list-style:none;font-size:12px;letter-spacing:.18em;font-weight:700;color:var(--muted);
+ padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surf);transition:color .2s}
+details.act summary:hover{color:var(--text)}
+details.act[open] summary{border-bottom-left-radius:0;border-bottom-right-radius:0;color:var(--blue)}
+details.act .card{border-top-left-radius:0;border-top-right-radius:0;padding:6px 12px}
+`;
+
+const Estilos = () => <style>{CSS}</style>;
+const HUES = ["#3ddc84", "#38bdf8", "#ffb020", "#8b7bff", "#22d3ee", "#f472b6", "#fb923c", "#a3e635"];
+const hue = s => HUES[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % HUES.length];
+const pad = n => String(n).padStart(2, "0");
+const diaKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hoyKey = () => diaKey(new Date());
+const hace = n => diaKey(new Date(Date.now() - n * 864e5));
+const fH = ts => ts?.toDate ? ts.toDate().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }) : "—";
+const fF = ts => ts?.toDate ? ts.toDate().toLocaleString("es-AR") : "—";
+const hsDesde = ts => ts?.toDate ? (Date.now() - ts.toDate().getTime()) / 3600000 : null;
+
+function calcular(regs, desde, hasta, jornada) {
+  const por = {};
+  regs.forEach(r => {
+    if (!r.hora?.toDate) return;
+    const k = diaKey(r.hora.toDate());
+    if (k < desde || k > hasta) return;
+    const g = (por[r.guardiaEmail] ||= { nombre: r.guardiaNombre || r.guardiaEmail, dias: {} });
+    if (r.guardiaNombre) g.nombre = r.guardiaNombre;
+    (g.dias[k] ||= []).push(r);
+  });
+  const out = [];
+  Object.entries(por).forEach(([email, g]) => {
+    let tMs = 0, eMs = 0; const detalle = []; const objs = new Set();
+    Object.keys(g.dias).sort().forEach(k => {
+      const ev = g.dias[k].sort((a, b) => a.hora.seconds - b.hora.seconds);
+      let ms = 0, ing = null, first = null, last = null, obj = "—";
+      ev.forEach(r => {
+        if (r.objetivo) { obj = r.objetivo; objs.add(r.objetivo); }
+        if (r.tipo === "ingreso") { ing = r.hora.toDate().getTime(); first ||= fH(r.hora); }
+        else if (r.tipo === "egreso" && ing !== null) { ms += r.hora.toDate().getTime() - ing; last = fH(r.hora); ing = null; }
+      });
+      if (ing !== null) { ms += Date.now() - ing; last = "EN CURSO"; }
+      const extra = Math.max(0, ms - jornada * 3600000);
+      tMs += ms; eMs += extra;
+      detalle.push({ dia: k, objetivo: obj, ingreso: first || "—", egreso: last || "—", hs: ms / 3600000, extra: extra / 3600000, enCurso: ing !== null });
+    });
+    out.push({ email, nombre: g.nombre, objetivos: [...objs].join(" / ") || "—", totalHs: tMs / 3600000, extraHs: eMs / 3600000, detalle });
+  });
+  return out.sort((a, b) => a.nombre.localeCompare(b.nombre));
+}
+
+function bajarCSV(nombre, filas) {
+  const blob = new Blob(["\uFEFF" + filas.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = nombre;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+export default function App() {
   const [usuario, setUsuario] = useState(null);
+  const [nombrePerfil, setNombrePerfil] = useState("");
   const [rol, setRol] = useState(null);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [nombre, setNombre] = useState("");
-  const [modo, setModo] = useState("login");
+  const [email, setEmail] = useState(""); const [password, setPassword] = useState("");
+  const [nombre, setNombre] = useState(""); const [modo, setModo] = useState("login");
   const [mensaje, setMensaje] = useState("");
-  const [turnoActivo, setTurnoActivo] = useState(false);
-  const [horaInicio, setHoraInicio] = useState(null);
-  const [mostrarConfirmacion, setMostrarConfirmacion] = useState(false);
+  const [confirmar, setConfirmar] = useState(false);
+  const [objetivo, setObjetivo] = useState(() => localStorage.getItem("ultimoObjetivo") || "");
   const [alertas, setAlertas] = useState([]);
   const [registros, setRegistros] = useState([]);
   const [reportes, setReportes] = useState([]);
-  const [errorJefe, setErrorJefe] = useState("");
   const [tick, setTick] = useState(0);
-  // ===== NUEVO: Liquidación =====
-  const hoy = new Date().toISOString().slice(0, 10); // "2026-12-15"
-  const [fechaFiltro, setFechaFiltro] = useState(hoy);
-  const [valorHora, setValorHora] = useState(() => parseFloat(localStorage.getItem("valorHora")) || 3500);
+  const [busca, setBusca] = useState("");
+  const [fObj, setFObj] = useState("todos");
+  const [fEst, setFEst] = useState("todos");
+  const [orden, setOrden] = useState("objetivo");
+  const [jornada, setJornada] = useState(() => +localStorage.getItem("jornada") || 8);
+  const [rango, setRango] = useState({ desde: hace(6), hasta: hoyKey() });
 
-  useEffect(() => { localStorage.setItem("valorHora", valorHora); }, [valorHora]);
+  useEffect(() => { localStorage.setItem("jornada", jornada); }, [jornada]);
+  useEffect(() => { if (!usuario) return; const id = setInterval(() => setTick(t => t + 1), 1000); return () => clearInterval(id); }, [usuario]);
+  useEffect(() => { if (!mensaje) return; const t = setTimeout(() => setMensaje(""), 6000); return () => clearTimeout(t); }, [mensaje]);
 
-  useEffect(() => {
-    if (rol !== "jefe") return;
-    const id = setInterval(() => setTick(t => t + 1), 30000);
-    return () => clearInterval(id);
-  }, [rol]);
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        setUsuario(user);
-        try {
-          const snap = await getDoc(doc(db, "guardias", user.uid));
-          setRol(snap.exists() ? (snap.data().rol || "guardia") : "guardia");
-        } catch { setRol("guardia"); }
-      } else { setUsuario(null); setRol(null); }
-    });
-    return () => unsubscribe();
-  }, []);
+  useEffect(() => onAuthStateChanged(auth, async u => {
+    if (u) {
+      setUsuario(u);
+      try {
+        const s = await getDoc(doc(db, "guardias", u.uid));
+        setRol(s.exists() ? (s.data().rol || "guardia") : "guardia");
+        setNombrePerfil(s.exists() ? (s.data().nombre || "") : "");
+      } catch { setRol("guardia"); }
+    } else { setUsuario(null); setRol(null); setRegistros([]); }
+  }), []);
 
   useEffect(() => {
-    if (rol !== "jefe") return;
-    const unsub1 = onSnapshot(query(collection(db, "alertas"), where("resuelta", "==", false), limit(20)),
-      (snap) => {
-        const l = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0));
-        setAlertas(l); setErrorJefe("");
-      },
-      (e) => setErrorJefe("⚠️ " + e.message)
-    );
-    const unsub2 = onSnapshot(query(collection(db, "registros"), limit(200)),
-      (snap) => {
-        const l = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0));
-        setRegistros(l);
-      }
-    );
-    const unsub3 = onSnapshot(query(collection(db, "reportes_vida"), limit(50)),
-      (snap) => {
-        const l = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0));
-        setReportes(l);
-      }
-    );
-    return () => { unsub1(); unsub2(); unsub3(); };
-  }, [rol]);
+    if (!usuario) return;
+    if (rol === "jefe") {
+      const u1 = onSnapshot(query(collection(db, "alertas"), where("resuelta", "==", false), limit(30)),
+        s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setAlertas(l); });
+      const u2 = onSnapshot(query(collection(db, "registros"), limit(600)),
+        s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setRegistros(l); });
+      const u3 = onSnapshot(query(collection(db, "reportes_vida"), limit(300)),
+        s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setReportes(l); });
+      return () => { u1(); u2(); u3(); };
+    }
+    if (rol === "guardia") {
+      return onSnapshot(query(collection(db, "registros"), where("guardiaEmail", "==", usuario.email), limit(400)),
+        s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setRegistros(l); });
+    }
+  }, [rol, usuario]);
 
-  // ===== NUEVO: calcular liquidación de un día =====
-  const calcularLiquidacion = () => {
-    const porGuardia = {};
-    registros.forEach(r => {
-      if (!r.hora?.toDate) return;
-      const d = r.hora.toDate();
-      const rDia = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-      if (rDia !== fechaFiltro) return;
-      if (!porGuardia[r.guardiaEmail]) porGuardia[r.guardiaEmail] = [];
-      porGuardia[r.guardiaEmail].push(r);
-    });
-    const resultado = [];
-    Object.entries(porGuardia).forEach(([mail, regs]) => {
-      regs.sort((a, b) => a.hora.seconds - b.hora.seconds);
-      let totalMs = 0, ingresoActual = null;
-      regs.forEach(r => {
-        if (r.tipo === "ingreso") ingresoActual = r.hora.toDate().getTime();
-        else if (r.tipo === "egreso" && ingresoActual !== null) {
-          totalMs += r.hora.toDate().getTime() - ingresoActual;
-          ingresoActual = null;
-        }
-      });
-      if (ingresoActual !== null) totalMs += Date.now() - ingresoActual; // turno en curso
-      resultado.push({
-        email: mail,
-        horas: totalMs / 3600000,
-        enCurso: ingresoActual !== null,
-        primerIngreso: regs.find(r => r.tipo === "ingreso")?.hora?.toDate?.()?.toLocaleTimeString("es-AR") || "—"
-      });
-    });
-    resultado.sort((a, b) => b.horas - a.horas);
-    return resultado;
+  /* ---- estado derivado del guardia ---- */
+  const mioUlt = registros[0];
+  const enTurnoMio = mioUlt?.tipo === "ingreso";
+  const objActual = enTurnoMio ? (mioUlt.objetivo || "—") : objetivo;
+  const hsHoyMias = calcular(registros, hoyKey(), hoyKey(), jornada)[0]?.totalHs || 0;
+  const misHoras = calcular(registros, rango.desde, rango.hasta, jornada)[0];
+  const objsSugeridos = [...new Set(registros.map(r => r.objetivo).filter(Boolean))];
+
+  /* ---- tablero del jefe ---- */
+  const filaPor = {};
+  registros.forEach(r => {
+    const g = (filaPor[r.guardiaEmail] ||= { email: r.guardiaEmail, nombre: r.guardiaNombre || r.guardiaEmail, objetivo: "Sin objetivo", entrada: null, salida: null, enTurno: false, ult: r });
+    if (r.guardiaNombre) g.nombre = r.guardiaNombre;
+    if (!g.entrada && r.tipo === "ingreso") { g.entrada = r.hora; g.objetivo = r.objetivo || "Sin objetivo"; }
+    if (!g.salida && r.tipo === "egreso") g.salida = r.hora;
+  });
+  Object.values(filaPor).forEach(g => { g.enTurno = g.ult.tipo === "ingreso"; if (g.enTurno) g.salida = null; });
+  const repPor = {}; reportes.forEach(r => { if (!repPor[r.guardiaEmail]) repPor[r.guardiaEmail] = r; });
+  const alertaPor = {}; alertas.forEach(a => { if (!alertaPor[a.guardiaEmail]) alertaPor[a.guardiaEmail] = a; });
+
+  let filas = Object.values(filaPor).map(g => ({
+    ...g,
+    reporte: repPor[g.email],
+    alerta: alertaPor[g.email],
+    sinRep: g.enTurno && (hsDesde(repPor[g.email]?.hora) === null || hsDesde(repPor[g.email]?.hora) > 2),
+    visible: g.enTurno || !!alertaPor[g.email] || (g.ult.hora?.toDate && diaKey(g.ult.hora.toDate()) === hoyKey())
+  })).filter(g => g.visible);
+
+  const objetivos = [...new Set(Object.values(filaPor).map(g => g.objetivo))].sort();
+  const q = busca.trim().toLowerCase();
+  if (q) filas = filas.filter(g => g.nombre.toLowerCase().includes(q) || g.email.toLowerCase().includes(q) || g.objetivo.toLowerCase().includes(q));
+  if (fObj !== "todos") filas = filas.filter(g => g.objetivo === fObj);
+  if (fEst === "turno") filas = filas.filter(g => g.enTurno);
+  if (fEst === "fuera") filas = filas.filter(g => !g.enTurno);
+  if (fEst === "sinrep") filas = filas.filter(g => g.sinRep);
+  if (fEst === "alerta") filas = filas.filter(g => g.alerta);
+  filas.sort((a, b) => orden === "nombre" ? a.nombre.localeCompare(b.nombre)
+    : orden === "entrada" ? (b.entrada?.seconds || 0) - (a.entrada?.seconds || 0)
+    : a.objetivo.localeCompare(b.objetivo) || a.nombre.localeCompare(b.nombre));
+  const grupos = {};
+  filas.forEach(g => (grupos[g.objetivo] ||= []).push(g));
+  const enTurnoTotal = Object.values(filaPor).filter(g => g.enTurno).length;
+
+  const liq = calcular(registros, rango.desde, rango.hasta, jornada);
+  const exportJefe = () => {
+    const f = ["SENTINEL · Horas trabajadas", `Rango: ${rango.desde} a ${rango.hasta}`, `Jornada: ${jornada}h`, "",
+      "RESUMEN", "Guardia,Objetivo(s),Días,Horas Totales,Horas Extra"];
+    liq.forEach(l => f.push(`"${l.nombre}","${l.objetivos}",${l.detalle.length},${l.totalHs.toFixed(2)},${l.extraHs.toFixed(2)}`));
+    f.push("", "DETALLE POR DÍA", "Fecha,Guardia,Objetivo,Ingreso,Egreso,Horas,Horas Extra,Estado");
+    liq.forEach(l => l.detalle.forEach(d => f.push(`${d.dia},"${l.nombre}","${d.objetivo}",${d.ingreso},${d.egreso},${d.hs.toFixed(2)},${d.extra.toFixed(2)},${d.enCurso ? "EN CURSO" : "CERRADO"}`)));
+    bajarCSV(`horas_${rango.desde}_a_${rango.hasta}.csv`, f); setMensaje("📥 Excel descargado.");
+  };
+  const exportMio = () => {
+    if (!misHoras) return setMensaje("❌ No hay horas en ese rango.");
+    const f = [`SENTINEL · Mis horas · ${misHoras.nombre}`, `Rango: ${rango.desde} a ${rango.hasta}`, "",
+      "Fecha,Objetivo,Ingreso,Egreso,Horas,Horas Extra,Estado"];
+    misHoras.detalle.forEach(d => f.push(`${d.dia},"${d.objetivo}",${d.ingreso},${d.egreso},${d.hs.toFixed(2)},${d.extra.toFixed(2)},${d.enCurso ? "EN CURSO" : "CERRADO"}`));
+    f.push("", `TOTALES,,,,${misHoras.totalHs.toFixed(2)},${misHoras.extraHs.toFixed(2)},`);
+    bajarCSV(`mis_horas_${rango.desde}_a_${rango.hasta}.csv`, f); setMensaje("📥 Tus horas descargadas.");
   };
 
-  // ===== NUEVO: exportar a Excel (CSV) =====
-  const exportarCSV = () => {
-    const liq = calcularLiquidacion();
-    const totalHs = liq.reduce((s, l) => s + l.horas, 0);
-    let csv = "\uFEFF"; // BOM para que Excel lea tildes bien
-    csv += `Liquidación de horas - ${fechaFiltro}\n\n`;
-    csv += "Guardia,Primer Ingreso,Horas Trabajadas,Costo Estimado (ARS)\n";
-    liq.forEach(l => {
-      csv += `"${l.email}","${l.primerIngreso}",${l.horas.toFixed(2)},${(l.horas * valorHora).toFixed(0)}\n`;
-    });
-    csv += `\nTOTAL,,"${totalHs.toFixed(2)}","${(totalHs * valorHora).toFixed(0)}"\n`;
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = `liquidacion_${fechaFiltro}.csv`;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    setMensaje("📥 Archivo Excel descargado.");
-  };
-
-  const liquidacion = calcularLiquidacion();
-  const totalHoras = liquidacion.reduce((s, l) => s + l.horas, 0);
-  const costoTotal = totalHoras * valorHora;
-
-  const estadoGuardias = {};
-  registros.forEach(r => { if (!estadoGuardias[r.guardiaEmail]) estadoGuardias[r.guardiaEmail] = r; });
-  const enTurno = Object.values(estadoGuardias).filter(r => r.tipo === "ingreso");
-  const ultimoReporte = {};
-  reportes.forEach(r => { if (!ultimoReporte[r.guardiaEmail]) ultimoReporte[r.guardiaEmail] = r; });
-  const horasDesde = (ts) => ts?.toDate ? (Date.now() - ts.toDate().getTime()) / 3600000 : null;
-
-  const manejarLogin = async (e) => {
+  const login = async e => {
     e.preventDefault(); setMensaje("");
     try {
       if (modo === "registro") {
-        const cred = await createUserWithEmailAndPassword(auth, email, password);
-        await setDoc(doc(db, "guardias", cred.user.uid), { nombre, email, rol: "guardia", createdAt: serverTimestamp() });
-        setMensaje("✅ Registro exitoso"); setModo("login");
+        const c = await createUserWithEmailAndPassword(auth, email, password);
+        await setDoc(doc(db, "guardias", c.user.uid), { nombre, email, rol: "guardia", createdAt: serverTimestamp() });
+        setMensaje("✅ Registro exitoso. Iniciá sesión."); setModo("login");
       } else await signInWithEmailAndPassword(auth, email, password);
-    } catch (error) { setMensaje("❌ " + error.message); }
+    } catch (err) { setMensaje("❌ " + err.message); }
   };
-  const cerrarSesion = async () => { await signOut(auth); setUsuario(null); setTurnoActivo(false); };
-  const iniciarTurno = async () => {
-    await addDoc(collection(db, "registros"), { guardiaEmail: usuario.email, tipo: "ingreso", hora: serverTimestamp(), estado: "activo" });
-    setTurnoActivo(true); setHoraInicio(new Date().toLocaleTimeString()); setMensaje("🟢 Turno iniciado.");
+  const salir = async () => { await signOut(auth); setRegistros([]); };
+  const iniciar = async () => {
+    const ob = objetivo.trim();
+    if (!ob) return setMensaje("❌ Escribí el objetivo antes de iniciar el turno.");
+    localStorage.setItem("ultimoObjetivo", ob);
+    await addDoc(collection(db, "registros"), { guardiaEmail: usuario.email, guardiaNombre: nombrePerfil || usuario.email, objetivo: ob, tipo: "ingreso", hora: serverTimestamp(), estado: "activo" });
+    setMensaje("🟢 Turno iniciado en " + ob + ".");
   };
-  const finalizarTurno = async () => {
-    await addDoc(collection(db, "registros"), { guardiaEmail: usuario.email, tipo: "egreso", hora: serverTimestamp(), estado: "inactivo" });
-    setTurnoActivo(false); setMensaje(`🔴 Turno finalizado. Inicio: ${horaInicio}`); setHoraInicio(null);
+  const finalizar = async () => {
+    await addDoc(collection(db, "registros"), { guardiaEmail: usuario.email, guardiaNombre: nombrePerfil || usuario.email, objetivo: objActual, tipo: "egreso", hora: serverTimestamp(), estado: "inactivo" });
+    setMensaje("🔴 Turno finalizado.");
   };
-  const activarPanico = async () => {
-    setMostrarConfirmacion(false); setMensaje("📡 Obteniendo GPS...");
-    if (!navigator.geolocation) { setMensaje("❌ Sin GPS"); return; }
-    navigator.geolocation.getCurrentPosition(async (pos) => {
+  const panico = () => {
+    setConfirmar(false); setMensaje("📡 Obteniendo GPS…");
+    if (!navigator.geolocation) return setMensaje("❌ Este dispositivo no tiene GPS.");
+    navigator.geolocation.getCurrentPosition(async p => {
       try {
         await addDoc(collection(db, "alertas"), {
-          guardiaEmail: usuario.email, tipo: "PANICO",
-          latitud: pos.coords.latitude, longitud: pos.coords.longitude,
-          precisionMetros: Math.round(pos.coords.accuracy), hora: serverTimestamp(), resuelta: false
+          guardiaEmail: usuario.email, guardiaNombre: nombrePerfil || usuario.email, objetivo: objActual, tipo: "PANICO",
+          latitud: p.coords.latitude, longitud: p.coords.longitude, precisionMetros: Math.round(p.coords.accuracy),
+          hora: serverTimestamp(), resuelta: false
         });
-        setMensaje("🚨 ¡ALERTA ENVIADA!");
-      } catch (err) { setMensaje("❌ " + err.message); }
-    }, (err) => setMensaje("❌ " + err.message), { enableHighAccuracy: true, timeout: 10000 });
+        setMensaje("🚨 ¡ALERTA ENVIADA A LA CENTRAL!");
+      } catch (e) { setMensaje("❌ " + e.message); }
+    }, e => setMensaje("❌ GPS: " + e.message), { enableHighAccuracy: true, timeout: 10000 });
   };
-  const reporteVida = async () => {
-    await addDoc(collection(db, "reportes_vida"), { guardiaEmail: usuario.email, tipo: "reporte", hora: serverTimestamp(), estado: "ok" });
+  const reportar = async () => {
+    await addDoc(collection(db, "reportes_vida"), { guardiaEmail: usuario.email, guardiaNombre: nombrePerfil || usuario.email, objetivo: objActual, tipo: "reporte", hora: serverTimestamp(), estado: "ok" });
     setMensaje("✅ Reporte de vida enviado.");
   };
-  const resolverAlerta = async (id) => {
-    await updateDoc(doc(db, "alertas", id), { resuelta: true, resueltaPor: usuario.email });
-    setMensaje("✅ Alerta resuelta.");
-  };
+  const resolver = async id => { await updateDoc(doc(db, "alertas", id), { resuelta: true, resueltaPor: usuario.email }); setMensaje("✅ Alerta resuelta."); };
 
-  const inputStyle = { width: "90%", padding: "12px", margin: "10px 0", borderRadius: "8px", border: "1px solid #4CAF50", backgroundColor: "#333", color: "white" };
-  const btnStyle = (bg) => ({ padding: "20px", fontSize: "16px", backgroundColor: bg, color: "white", border: "none", borderRadius: "8px", cursor: "pointer", fontWeight: "bold" });
-  const card = (border) => ({ backgroundColor: "#2a2a2a", borderLeft: `5px solid ${border}`, borderRadius: "8px", padding: "15px", marginBottom: "10px" });
+  const Shield = () => (
+    <svg width="30" height="34" viewBox="0 0 30 34"><path d="M15 1 28 6v10c0 9-6 14-13 17C8 30 2 25 2 16V6Z" fill="none" stroke="#3ddc84" strokeWidth="2"/><path d="M9 16l4 4 8-9" fill="none" stroke="#38bdf8" strokeWidth="2.4" strokeLinecap="round"/></svg>
+  );
+  const Toast = () => mensaje ? <div className={"toast" + (mensaje.includes("❌") ? " err" : "")}>{mensaje}</div> : null;
+  const Top = () => (
+    <div className="topbar">
+      <div className="logo"><Shield /><div className="brand">SENTINEL<small>CONTROL DE GUARDIAS</small></div></div>
+      <span className={"chip " + rol}>{rol === "jefe" ? "👔 JEFE" : "🛡️ GUARDIA"}</span>
+      {rol === "jefe" && <span className="chip guardia">🟢 {enTurnoTotal} EN TURNO</span>}
+      {rol === "jefe" && alertas.length > 0 && <span className="chip alert"><span className="dot" /> {alertas.length}</span>}
+      <span className="clock mono"><span className="live" /> {new Date().toLocaleString("es-AR")}</span>
+      <button className="btn ghost sm" onClick={salir}>🚪 SALIR</button>
+    </div>
+  );
 
-  if (!usuario) {
-    return (
-      <div style={{ padding: "20px", fontFamily: "Arial", textAlign: "center", backgroundColor: "#1a1a1a", color: "white", minHeight: "100vh" }}>
-        <h1 style={{ color: "#4CAF50" }}>🛡️ Control de Guardias</h1>
-        <div style={{ maxWidth: "400px", margin: "0 auto", backgroundColor: "#2a2a2a", padding: "30px", borderRadius: "12px" }}>
-          <h2>{modo === "login" ? "Iniciar Sesión" : "Registro"}</h2>
-          <form onSubmit={manejarLogin}>
-            {modo === "registro" && <input type="text" placeholder="Nombre" value={nombre} onChange={(e) => setNombre(e.target.value)} required style={inputStyle} />}
-            <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required style={inputStyle} />
-            <input type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} required style={inputStyle} />
-            <button type="submit" style={{ width: "95%", ...btnStyle("#4CAF50"), marginTop: "10px" }}>{modo === "login" ? "🔑 Ingresar" : "📝 Registrarse"}</button>
-          </form>
-          <p style={{ marginTop: "20px", fontSize: "14px" }}>
-            {modo === "login" ? <>¿No tenés cuenta? <button onClick={() => setModo("registro")} style={{ background: "none", border: "none", color: "#4CAF50", cursor: "pointer", textDecoration: "underline" }}>Registrate</button></> : <>¿Ya tenés cuenta? <button onClick={() => setModo("login")} style={{ background: "none", border: "none", color: "#4CAF50", cursor: "pointer", textDecoration: "underline" }}>Iniciá sesión</button></>}
-          </p>
+  /* ---------- LOGIN ---------- */
+  if (!usuario) return (
+    <div className="app login"><Estilos />
+      <div className="card">
+        <div style={{ textAlign: "center", marginBottom: 10 }}><Shield /></div>
+        <h1>SENTINEL</h1><p className="sub">CONTROL DE GUARDIAS</p>
+        <form onSubmit={login}>
+          {modo === "registro" && <input className="inp" placeholder="Nombre completo" value={nombre} onChange={e => setNombre(e.target.value)} required />}
+          <input className="inp" type="email" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} required />
+          <input className="inp" type="password" placeholder="Contraseña" value={password} onChange={e => setPassword(e.target.value)} required />
+          <button className="btn green" style={{ width: "100%", marginTop: 12 }}>{modo === "login" ? "🔑 INGRESAR" : "📝 REGISTRARME"}</button>
+        </form>
+        <p style={{ textAlign: "center", marginTop: 18, fontSize: 13 }} className="mut">
+          {modo === "login" ? <>¿No tenés cuenta? <button className="link" onClick={() => setModo("registro")}>Registrate</button></> : <>¿Ya tenés cuenta? <button className="link" onClick={() => setModo("login")}>Iniciá sesión</button></>}
+        </p>
+      </div><Toast />
+    </div>
+  );
+
+  /* ---------- GUARDIA ---------- */
+  if (rol !== "jefe") return (
+    <div className="app"><Estilos /><Top />
+      <div className="wrap" style={{ maxWidth: 680 }}>
+        <div className={"banner " + (enTurnoMio ? "on" : "off")}>
+          <h3 className={enTurnoMio ? "green" : "mut"}>{enTurnoMio ? "🟢 TURNO ACTIVO" : "⚪ SIN TURNO ACTIVO"}</h3>
+          {enTurnoMio && <p className="mono mut" style={{ margin: "8px 0 0" }}>📍 {objActual} · Entrada {fH(mioUlt.hora)} · Hoy <b className="green">{hsHoyMias.toFixed(2)}h</b>{hsHoyMias > jornada && <b className="amber"> · ＋EXTRA</b>}</p>}
         </div>
-        {mensaje && <p style={{ marginTop: "20px", color: "#4CAF50" }}>{mensaje}</p>}
-      </div>
-    );
-  }
-
-  if (rol === "jefe") {
-    return (
-      <div style={{ padding: "20px", fontFamily: "Arial", backgroundColor: "#1a1a1a", color: "white", minHeight: "100vh" }}>
-        <h1 style={{ color: "#ff9800", textAlign: "center", margin: "10px 0" }}>👔 Panel del Jefe</h1>
-        <p style={{ textAlign: "center", color: "#aaa", margin: "0 0 20px" }}>👤 {usuario.email} | 🕐 {new Date().toLocaleString("es-AR")}</p>
-        {errorJefe && <p style={{ textAlign: "center", color: "#ff1744" }}>{errorJefe}</p>}
-
-        {/* ===== NUEVO: TARJETAS RESUMEN DE LIQUIDACIÓN ===== */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "15px", maxWidth: "1200px", margin: "0 auto 25px" }}>
-          <div style={{ backgroundColor: "#2a2a2a", borderRadius: "12px", padding: "20px", textAlign: "center", border: "2px solid #FFD700" }}>
-            <p style={{ margin: 0, fontSize: "13px", color: "#aaa" }}>💰 COSTO ESTIMADO DEL DÍA</p>
-            <p style={{ margin: "8px 0 0", fontSize: "26px", fontWeight: "bold", color: "#FFD700" }}>${costoTotal.toFixed(0)}</p>
-          </div>
-          <div style={{ backgroundColor: "#2a2a2a", borderRadius: "12px", padding: "20px", textAlign: "center", border: "2px solid #4CAF50" }}>
-            <p style={{ margin: 0, fontSize: "13px", color: "#aaa" }}>⏱️ HORAS TOTALES</p>
-            <p style={{ margin: "8px 0 0", fontSize: "26px", fontWeight: "bold", color: "#4CAF50" }}>{totalHoras.toFixed(2)}h</p>
-          </div>
-          <div style={{ backgroundColor: "#2a2a2a", borderRadius: "12px", padding: "20px", textAlign: "center", border: "2px solid #2196F3" }}>
-            <p style={{ margin: 0, fontSize: "13px", color: "#aaa" }}>👥 GUARDIAS QUE TRABAJARON</p>
-            <p style={{ margin: "8px 0 0", fontSize: "26px", fontWeight: "bold", color: "#2196F3" }}>{liquidacion.length}</p>
-          </div>
+        <div className="card bar" style={{ marginBottom: 14 }}>
+          <label>📍 OBJETIVO</label>
+          <input className="inp" style={{ flex: 1, minWidth: 180 }} list="objs" placeholder="Ej: Banco Nación · Centro" value={enTurnoMio ? objActual : objetivo} disabled={enTurnoMio} onChange={e => setObjetivo(e.target.value)} />
+          <datalist id="objs">{objsSugeridos.map(o => <option key={o} value={o} />)}</datalist>
         </div>
-
-        {/* ===== NUEVO: CONTROLES DE LIQUIDACIÓN ===== */}
-        <div style={{ maxWidth: "1200px", margin: "0 auto 20px", backgroundColor: "#2a2a2a", borderRadius: "12px", padding: "15px", display: "flex", gap: "15px", flexWrap: "wrap", alignItems: "center", justifyContent: "center" }}>
-          <label style={{ color: "#aaa" }}>📅 Fecha: </label>
-          <input type="date" value={fechaFiltro} onChange={(e) => setFechaFiltro(e.target.value)}
-            style={{ padding: "10px", borderRadius: "8px", border: "1px solid #FFD700", backgroundColor: "#333", color: "white" }} />
-          <label style={{ color: "#aaa" }}>💵 Valor hora: $</label>
-          <input type="number" value={valorHora} onChange={(e) => setValorHora(parseFloat(e.target.value) || 0)}
-            style={{ width: "90px", padding: "10px", borderRadius: "8px", border: "1px solid #FFD700", backgroundColor: "#333", color: "white" }} />
-          <button onClick={exportarCSV} style={btnStyle("#FFD700")}>📥 EXPORTAR EXCEL</button>
+        <div className="actions">
+          <button className="btn green big" onClick={iniciar} disabled={enTurnoMio}><span>▶️</span>INICIAR TURNO</button>
+          <button className="btn red big" onClick={finalizar} disabled={!enTurnoMio}><span>⏹️</span>FINALIZAR TURNO</button>
+          <button className="btn blue big" onClick={reportar}><span>✅</span>REPORTE DE VIDA</button>
+          <button className="btn red big" onClick={() => setConfirmar(true)} style={{ background: "linear-gradient(135deg,#ff3b5c,#b91c3c)" }}><span>🚨</span>PÁNICO</button>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "20px", maxWidth: "1200px", margin: "0 auto" }}>
-          {/* ===== IZQUIERDA: GUARDIAS + LIQUIDACIÓN ===== */}
-          <div>
-            <h2 style={{ color: "#FFD700", borderBottom: "2px solid #444", paddingBottom: "8px" }}>💰 Liquidación del Día</h2>
-            {liquidacion.length === 0 ? (
-              <p style={{ color: "#888", padding: "15px" }}>No hay turnos registrados el {fechaFiltro}</p>
-            ) : liquidacion.map(l => (
-              <div key={l.email} style={card(l.enCurso ? "#4CAF50" : "#FFD700")}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                  <div>
-                    <p style={{ margin: 0, fontWeight: "bold" }}>👤 {l.email} {l.enCurso && "🟢"}</p>
-                    <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#aaa" }}>Ingreso: {l.primerIngreso}</p>
-                  </div>
-                  <div style={{ textAlign: "right" }}>
-                    <p style={{ margin: 0, fontSize: "20px", fontWeight: "bold", color: "#FFD700" }}>{l.horas.toFixed(2)}h</p>
-                    <p style={{ margin: 0, fontSize: "14px", color: "#4CAF50" }}>${(l.horas * valorHora).toFixed(0)}</p>
-                  </div>
-                </div>
-              </div>
-            ))}
-
-            <h2 style={{ color: "#4CAF50", borderBottom: "2px solid #444", paddingBottom: "8px", marginTop: "30px" }}>🛡️ En Turno Ahora ({enTurno.length})</h2>
-            {enTurno.length === 0 ? <p style={{ color: "#888" }}>Ningún guardia adentro</p> : enTurno.map(g => {
-              const hs = horasDesde(ultimoReporte[g.guardiaEmail]?.hora);
-              const sinReporte = hs === null || hs > 2;
-              return (
-                <div key={g.id} style={{ ...card(sinReporte ? "#ff1744" : "#4CAF50"), border: sinReporte ? "2px solid #ff1744" : "none" }}>
-                  <p style={{ margin: 0, fontWeight: "bold" }}>🟢 {g.guardiaEmail}</p>
-                  <p style={{ margin: "4px 0 0", fontSize: "13px", color: sinReporte ? "#ff1744" : "#4CAF50" }}>
-                    {sinReporte ? "⚠️ SIN REPORTE DE VIDA" : `✅ Reporte hace ${hs.toFixed(1)}h`}
-                  </p>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* ===== DERECHA: ALERTAS + MOVIMIENTOS + REPORTES ===== */}
-          <div>
-            <h2 style={{ color: alertas.length > 0 ? "#ff1744" : "#4CAF50", borderBottom: "2px solid #444", paddingBottom: "8px" }}>
-              {alertas.length > 0 ? `🚨 ALERTAS ACTIVAS (${alertas.length})` : "✅ Sin alertas activas"}
-            </h2>
-            {alertas.map(a => (
-              <div key={a.id} style={{ backgroundColor: "#2a2a2a", border: "2px solid #ff1744", borderRadius: "12px", padding: "20px", marginBottom: "15px" }}>
-                <p style={{ fontSize: "18px", fontWeight: "bold", color: "#ff1744", margin: "0 0 10px" }}>🚨 PÁNICO de {a.guardiaEmail}</p>
-                <p style={{ margin: "5px 0" }}>📍 {a.latitud?.toFixed(5)}, {a.longitud?.toFixed(5)} (±{a.precisionMetros}m)</p>
-                <p style={{ margin: "5px 0" }}>🕐 {a.hora?.toDate ? a.hora.toDate().toLocaleString("es-AR") : "..."}</p>
-                <div style={{ display: "flex", gap: "10px", marginTop: "15px", flexWrap: "wrap" }}>
-                  <a href={`https://www.google.com/maps?q=${a.latitud},${a.longitud}`} target="_blank" rel="noreferrer" style={{ ...btnStyle("#2196F3"), textDecoration: "none", display: "inline-block" }}>🗺️ MAPA</a>
-                  <button onClick={() => resolverAlerta(a.id)} style={btnStyle("#4CAF50")}>✅ RESUELTA</button>
-                </div>
-              </div>
-            ))}
-
-            <h2 style={{ color: "#2196F3", borderBottom: "2px solid #444", paddingBottom: "8px", marginTop: "30px" }}>✅ Reportes de Vida</h2>
-            {reportes.slice(0, 10).map(r => (
-              <div key={r.id} style={{ display: "flex", justifyContent: "space-between", padding: "8px", borderBottom: "1px solid #333", fontSize: "13px" }}>
-                <span style={{ color: "#4CAF50", fontWeight: "bold" }}>OK</span>
-                <span style={{ color: "#ccc" }}>{r.guardiaEmail}</span>
-                <span style={{ color: "#888" }}>{r.hora?.toDate ? r.hora.toDate().toLocaleTimeString("es-AR") : "..."}</span>
-              </div>
-            ))}
-
-            <h2 style={{ color: "#888", borderBottom: "2px solid #444", paddingBottom: "8px", marginTop: "30px" }}>📋 Últimos Movimientos</h2>
-            {registros.slice(0, 10).map(r => (
-              <div key={r.id} style={{ display: "flex", justifyContent: "space-between", padding: "8px", borderBottom: "1px solid #333", fontSize: "13px" }}>
-                <span style={{ color: r.tipo === "ingreso" ? "#4CAF50" : "#f44336", fontWeight: "bold" }}>{r.tipo === "ingreso" ? "🟢 INGRESO" : "🔴 EGRESO"}</span>
-                <span style={{ color: "#ccc" }}>{r.guardiaEmail}</span>
-                <span style={{ color: "#888" }}>{r.hora?.toDate ? r.hora.toDate().toLocaleTimeString("es-AR") : "..."}</span>
-              </div>
-            ))}
-          </div>
+        <div className="h2">⏱️ <b>Mis horas trabajadas</b></div>
+        <div className="card bar" style={{ margin: 0 }}>
+          <label>DESDE</label><input className="inp" type="date" value={rango.desde} onChange={e => setRango({ ...rango, desde: e.target.value })} />
+          <label>HASTA</label><input className="inp" type="date" value={rango.hasta} onChange={e => setRango({ ...rango, hasta: e.target.value })} />
+          <button className="btn amber sm" onClick={exportMio}>📥 EXCEL</button>
         </div>
-
-        <div style={{ textAlign: "center", marginTop: "30px" }}>
-          <button onClick={cerrarSesion} style={{ padding: "12px 24px", backgroundColor: "#666", color: "white", border: "none", borderRadius: "8px", cursor: "pointer" }}>🚪 Cerrar Sesión</button>
-        </div>
-        {mensaje && <p style={{ textAlign: "center", marginTop: "20px", color: "#4CAF50" }}>{mensaje}</p>}
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ padding: "20px", fontFamily: "Arial", textAlign: "center", backgroundColor: "#1a1a1a", color: "white", minHeight: "100vh" }}>
-      <h1 style={{ color: "#4CAF50" }}>🛡️ Control de Guardias</h1>
-      <p style={{ fontSize: "18px" }}>👤 {usuario.email}</p>
-      <div style={{ maxWidth: "500px", margin: "30px auto" }}>
-        <div style={{ backgroundColor: "#2a2a2a", padding: "30px", borderRadius: "12px", marginBottom: "20px" }}>
-          <h2 style={{ marginBottom: "20px" }}>Panel de Control</h2>
-          {turnoActivo ? (
-            <div style={{ backgroundColor: "#1b5e20", padding: "20px", borderRadius: "8px", marginBottom: "20px" }}><p style={{ fontSize: "20px", color: "#4CAF50" }}>🟢 TURNO ACTIVO</p><p>Inicio: {horaInicio}</p></div>
-          ) : (
-            <div style={{ backgroundColor: "#424242", padding: "20px", borderRadius: "8px", marginBottom: "20px" }}><p style={{ fontSize: "20px", color: "#ff9800" }}>⚪ SIN TURNO ACTIVO</p></div>
+        <div className="card" style={{ marginTop: 14, padding: 6 }}>
+          {!misHoras || misHoras.detalle.length === 0 ? <p className="empty">Sin turnos en ese rango.</p> : (
+            <table className="tbl"><thead><tr><th>FECHA</th><th>OBJETIVO</th><th>ING.</th><th>EG.</th><th>HORAS</th><th>EXTRA</th></tr></thead>
+              <tbody>{misHoras.detalle.map(d => (
+                <tr key={d.dia}><td className="mono">{d.dia}</td><td>{d.objetivo}</td><td className="mono green">{d.ingreso}</td><td className="mono red">{d.egreso}</td><td className="mono">{d.hs.toFixed(2)}</td><td className="mono amber">{d.extra > 0 ? "+" + d.extra.toFixed(2) : "—"}</td></tr>
+              ))}</tbody></table>
           )}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "15px" }}>
-            <button onClick={iniciarTurno} disabled={turnoActivo} style={btnStyle(turnoActivo ? "#555" : "#4CAF50")}>▶️ INICIAR TURNO</button>
-            <button onClick={finalizarTurno} disabled={!turnoActivo} style={btnStyle(!turnoActivo ? "#555" : "#f44336")}>⏹️ FINALIZAR TURNO</button>
-            <button onClick={reporteVida} style={btnStyle("#2196F3")}>✅ REPORTE DE VIDA</button>
-            <button onClick={() => setMostrarConfirmacion(true)} style={btnStyle("#ff1744")}>🚨 PÁNICO</button>
-          </div>
         </div>
-        <button onClick={cerrarSesion} style={{ padding: "12px 24px", backgroundColor: "#666", color: "white", border: "none", borderRadius: "8px", cursor: "pointer" }}>🚪 Cerrar Sesión</button>
       </div>
-      {mostrarConfirmacion && (
-        <div style={{ position: "fixed", top: 0, left: 0, width: "100%", height: "100%", backgroundColor: "rgba(0,0,0,0.85)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 }}>
-          <div style={{ backgroundColor: "#2a2a2a", padding: "30px", borderRadius: "12px", maxWidth: "400px", border: "3px solid #ff1744" }}>
-            <h2 style={{ color: "#ff1744" }}>🚨 ¿CONFIRMAR PÁNICO?</h2><p>Se enviará tu ubicación GPS exacta a la central.</p>
-            <div style={{ display: "flex", gap: "10px", marginTop: "20px" }}>
-              <button onClick={activarPanico} style={{ flex: 1, ...btnStyle("#ff1744") }}>🚨 SÍ, ENVIAR</button>
-              <button onClick={() => setMostrarConfirmacion(false)} style={{ flex: 1, ...btnStyle("#666") }}>❌ CANCELAR</button>
-            </div>
+      {confirmar && (
+        <div className="scrim"><div className="modal">
+          <h2 className="red" style={{ letterSpacing: ".14em" }}>🚨 ¿CONFIRMAR PÁNICO?</h2>
+          <p className="mut">Se enviará tu ubicación GPS y tu objetivo ({objActual}) a la central.</p>
+          <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
+            <button className="btn red" style={{ flex: 1 }} onClick={panico}>SÍ, ENVIAR</button>
+            <button className="btn ghost" style={{ flex: 1 }} onClick={() => setConfirmar(false)}>CANCELAR</button>
           </div>
-        </div>
+        </div></div>
       )}
-      {mensaje && <p style={{ marginTop: "20px", fontSize: "16px", color: "#4CAF50" }}>{mensaje}</p>}
+      <Toast />
+    </div>
+  );
+
+  /* ---------- JEFE ---------- */
+  return (
+    <div className="app"><Estilos /><Top />
+      <div className="wrap">
+        {alertas.length > 0 && (
+          <>
+            <div className="h2 red"><span className="dot" /> <b>Emergencias activas ({alertas.length})</b></div>
+            <div className="board" style={{ marginBottom: 8 }}>
+              {alertas.map(a => (
+                <div key={a.id} className="card panic">
+                  <b className="red" style={{ fontSize: 15 }}>🚨 {a.guardiaNombre || a.guardiaEmail}</b>
+                  <div className="mut" style={{ fontSize: 12, margin: "4px 0" }}>📍 {a.objetivo || "—"}</div>
+                  <div className="mono mut" style={{ fontSize: 11.5 }}>{a.latitud?.toFixed(5)}, {a.longitud?.toFixed(5)} (±{a.precisionMetros}m) · {fF(a.hora)}</div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                    <a className="btn blue sm" style={{ textDecoration: "none" }} href={`https://www.google.com/maps?q=${a.latitud},${a.longitud}`} target="_blank" rel="noreferrer">🗺️ MAPA</a>
+                    <button className="btn green sm" onClick={() => resolver(a.id)}>✅ RESUELTA</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        <div className="card bar">
+          <input className="inp" style={{ flex: 1, minWidth: 170 }} placeholder="🔍 Buscar guardia u objetivo…" value={busca} onChange={e => setBusca(e.target.value)} />
+          <select className="sel" value={fObj} onChange={e => setFObj(e.target.value)}>
+            <option value="todos">Todos los objetivos</option>
+            {objetivos.map(o => <option key={o} value={o}>{o}</option>)}
+          </select>
+          <select className="sel" value={fEst} onChange={e => setFEst(e.target.value)}>
+            <option value="todos">Todos</option><option value="turno">🟢 En turno</option><option value="fuera">⚪ Fuera</option>
+            <option value="sinrep">⚠️ Sin reporte</option><option value="alerta">🚨 Con alerta</option>
+          </select>
+          <select className="sel" value={orden} onChange={e => setOrden(e.target.value)}>
+            <option value="objetivo">Orden: objetivo</option><option value="nombre">Orden: nombre</option><option value="entrada">Orden: entrada</option>
+          </select>
+          <label>JORNADA</label><input className="inp" type="number" min="1" max="24" style={{ width: 62 }} value={jornada} onChange={e => setJornada(+e.target.value || 8)} />
+          <label>DESDE</label><input className="inp" type="date" value={rango.desde} onChange={e => setRango({ ...rango, desde: e.target.value })} />
+          <label>HASTA</label><input className="inp" type="date" value={rango.hasta} onChange={e => setRango({ ...rango, hasta: e.target.value })} />
+          <button className="btn amber sm" onClick={exportJefe}>📥 EXCEL</button>
+        </div>
+
+        <div className="h2">🗂️ <b>Personal por objetivo</b> <span className="mut" style={{ fontSize: 10 }}>· {filas.length} visible(s) · actividad de hoy + turnos activos</span></div>
+        {Object.keys(grupos).length === 0 ? (
+          <div className="card"><p className="empty">Sin actividad hoy ni turnos activos. Cuando un guardia inicie turno en un objetivo, aparece acá agrupado.</p></div>
+        ) : (
+          <div className="board">
+            {Object.keys(grupos).sort().map(ob => (
+              <div key={ob} className="obj" style={{ "--oc": hue(ob) }}>
+                <header>
+                  <h3 title={ob}>📍 {ob}</h3>
+                  <span className="badge ok">🟢 {grupos[ob].filter(g => g.enTurno).length}</span>
+                  <span className="badge" style={{ color: "var(--muted)", border: "1px solid var(--line)" }}>⚪ {grupos[ob].filter(g => !g.enTurno).length}</span>
+                  {grupos[ob].some(g => g.alerta) && <span className="badge red"><span className="dot" /></span>}
+                </header>
+                <div className="body">
+                  {grupos[ob].map(g => (
+                    <div key={g.email} className={"g" + (g.enTurno ? "" : " off")}>
+                      <div className="n">
+                        {g.enTurno ? <span className="live" /> : <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--muted)", display: "inline-block" }} />}
+                        {g.nombre}
+                        {g.alerta && <span className="badge red">🚨 PÁNICO</span>}
+                        {g.sinRep && <span className="badge warn">⚠️ +2h SIN REPORTE</span>}
+                      </div>
+                      <div className="t mono">
+                        <span className="green">⬆ {fH(g.entrada)}</span>
+                        <span className="red">⬇ {g.enTurno ? "—" : fH(g.salida)}</span>
+                        <span className={g.sinRep ? "amber" : ""}>✅ {g.reporte ? fH(g.reporte.hora) : "sin reporte"}</span>
+                        {g.enTurno && <span>{hsDesde(g.entrada)?.toFixed(1)}h</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <details className="act">
+          <summary>📋 ACTIVIDAD RECIENTE (últimos movimientos)</summary>
+          <div className="card">
+            {registros.slice(0, 12).map(r => (
+              <div key={r.id} className="row">
+                <span className={"tag " + (r.tipo === "ingreso" ? "in" : "out")}>{r.tipo === "ingreso" ? "🟢 INGRESO" : "🔴 EGRESO"}</span>
+                <span>{r.guardiaNombre || r.guardiaEmail}</span>
+                <span className="mut">📍 {r.objetivo || "—"}</span>
+                <span className="mono mut">{fH(r.hora)}</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      </div>
+      <Toast />
     </div>
   );
 }
-
-export default App;
