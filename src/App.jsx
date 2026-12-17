@@ -4,7 +4,7 @@ import { auth, db } from "./firebase";
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "firebase/auth";
 import { doc, setDoc, getDoc, getDocs, serverTimestamp, collection, addDoc, updateDoc, query, where, orderBy, onSnapshot, limit, Timestamp } from "firebase/firestore";
 
-/* ===== SENTINEL · Control de Guardias · Excel claro en .xlsx ===== */
+/* ===== SENTINEL · Control de Guardias · horas en hh:mm (base 60) ===== */
 
 const REPORTE_HS = 2;
 const TOLERANCIA_HS = 0.5;
@@ -140,9 +140,11 @@ const fH = ts => ts?.toDate ? ts.toDate().toLocaleTimeString("es-AR", { hour: "2
 const fF = ts => ts?.toDate ? ts.toDate().toLocaleString("es-AR", { hour12: false }) : "—";
 const fFecha = k => { const [y, m, d] = k.split("-"); return `${d}/${m}/${y}`; };
 const hsDesde = ts => ts?.toDate ? (Date.now() - ts.toDate().getTime()) / 3600000 : null;
+/* horas decimales -> hh:mm de base 60 (0.72h -> 0:43) */
+const fmtHoras = hs => { const t = Math.max(0, Math.round((hs || 0) * 60)); return `${Math.floor(t / 60)}:${pad(t % 60)}`; };
 const fmtDur = hs => { const m = Math.max(0, Math.round(hs * 60)); return `${Math.floor(m / 60)}h ${pad(m % 60)}m`; };
 const esHoy = ts => ts?.toDate && diaKey(ts.toDate()) === hoyKey();
-const r2 = n => Math.round(n * 100) / 100;
+const diaExcel = hs => (hs || 0) / 24; /* fracción de día: Excel lo muestra [h]:mm y lo suma */
 
 function calcular(regs, desde, hasta, jornada) {
   const por = {};
@@ -175,20 +177,27 @@ function calcular(regs, desde, hasta, jornada) {
   return out.sort((a, b) => a.nombre.localeCompare(b.nombre));
 }
 
-/* Excel real (.xlsx): columnas separadas, números sumables, sin textos raros */
-function descargarXLSX(nombre, liq, titulo) {
-  const resumen = [["GUARDIA", "DÍAS TRABAJADOS", "HORAS TOTALES", "HORAS EXTRA", "OBJETIVOS"]];
-  liq.forEach(l => resumen.push([l.nombre, l.detalle.length, r2(l.totalHs), r2(l.extraHs), l.objetivos]));
-  resumen.push(["TOTAL", liq.reduce((s, l) => s + l.detalle.length, 0), r2(liq.reduce((s, l) => s + l.totalHs, 0)), r2(liq.reduce((s, l) => s + l.extraHs, 0)), ""]);
-  const detalle = [["FECHA", "GUARDIA", "OBJETIVO", "ENTRADA", "SALIDA", "HORAS", "HORAS EXTRA", "ESTADO"]];
-  liq.forEach(l => l.detalle.forEach(d => detalle.push([fFecha(d.dia), l.nombre, d.objetivo, d.ingreso, d.egreso, r2(d.hs), r2(d.extra), d.enCurso ? "EN CURSO" : "CERRADO"])));
+function hoja(filas, colsHora, anchos) {
+  const ws = XLSX.utils.aoa_to_sheet(filas);
+  ws["!cols"] = anchos.map(w => ({ wch: w }));
+  colsHora.forEach(c => {
+    for (let r = 1; r < filas.length; r++) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c })];
+      if (cell && typeof cell.v === "number") { cell.t = "n"; cell.z = "[h]:mm"; }
+    }
+  });
+  return ws;
+}
+
+function descargarXLSX(nombre, liq) {
+  const resumen = [["GUARDIA", "DÍAS TRABAJADOS", "HORAS (hh:mm)", "HORAS EXTRA (hh:mm)", "OBJETIVOS"]];
+  liq.forEach(l => resumen.push([l.nombre, l.detalle.length, diaExcel(l.totalHs), diaExcel(l.extraHs), l.objetivos]));
+  resumen.push(["TOTAL", liq.reduce((s, l) => s + l.detalle.length, 0), diaExcel(liq.reduce((s, l) => s + l.totalHs, 0)), diaExcel(liq.reduce((s, l) => s + l.extraHs, 0)), ""]);
+  const detalle = [["FECHA", "GUARDIA", "OBJETIVO", "ENTRADA", "SALIDA", "HORAS (hh:mm)", "EXTRA (hh:mm)", "ESTADO"]];
+  liq.forEach(l => l.detalle.forEach(d => detalle.push([fFecha(d.dia), l.nombre, d.objetivo, d.ingreso, d.egreso, diaExcel(d.hs), diaExcel(d.extra), d.enCurso ? "EN CURSO" : "CERRADO"])));
   const wb = XLSX.utils.book_new();
-  const ws1 = XLSX.utils.aoa_to_sheet(resumen);
-  ws1["!cols"] = [{ wch: 30 }, { wch: 16 }, { wch: 14 }, { wch: 13 }, { wch: 44 }];
-  const ws2 = XLSX.utils.aoa_to_sheet(detalle);
-  ws2["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 30 }, { wch: 10 }, { wch: 10 }, { wch: 9 }, { wch: 12 }, { wch: 11 }];
-  XLSX.utils.book_append_sheet(wb, ws1, "RESUMEN");
-  XLSX.utils.book_append_sheet(wb, ws2, "DETALLE POR DIA");
+  XLSX.utils.book_append_sheet(wb, hoja(resumen, [2, 3], [30, 16, 15, 18, 44]), "RESUMEN");
+  XLSX.utils.book_append_sheet(wb, hoja(detalle, [5, 6], [12, 30, 30, 10, 10, 14, 14, 11]), "DETALLE POR DIA");
   XLSX.writeFile(wb, nombre);
 }
 
@@ -459,7 +468,7 @@ export default function App() {
           <div className={"banner " + (enTurnoMio ? "on" : "off")}>
             <h3 className={enTurnoMio ? "green" : "mut"}>{enTurnoMio ? "🟢 TURNO ACTIVO" : "⚪ SIN TURNO ACTIVO"}</h3>
             {enTurnoMio && <>
-              <p className="mono mut" style={{ margin: "8px 0 0" }}>📍 {objActual} · Entrada {fH(mioUlt.hora)} · Hoy <b className="green">{hsHoyMias.toFixed(2)}h</b>{hsHoyMias > jornada && <b className="amber"> · ＋EXTRA</b>}</p>
+              <p className="mono mut" style={{ margin: "8px 0 0" }}>📍 {objActual} · Entrada {fH(mioUlt.hora)} · Hoy <b className="green">{fmtHoras(hsHoyMias)} h</b>{hsHoyMias > jornada && <b className="amber"> · ＋EXTRA</b>}</p>
               <div className="prog"><i style={{ width: pct + "%", background: colorProg }} /></div>
               <p className="mono" style={{ margin: 0, fontSize: 13, color: colorProg }}>
                 {hsRep === null ? "⚠️ Todavía no reportaste vida en este turno"
@@ -482,7 +491,7 @@ export default function App() {
             <button className="btn red big" onClick={() => setConfirmar(true)} style={{ background: "linear-gradient(135deg,#ff3b5c,#b91c3c)" }}><span>🚨</span>PÁNICO</button>
           </div>
 
-          <div className="h2">⏱️ <b>Mis horas trabajadas</b></div>
+          <div className="h2">⏱️ <b>Mis horas trabajadas</b> <span className="mut" style={{ fontSize: 10 }}>· formato h:mm (60 min = 1 h)</span></div>
           <div className="card bar" style={{ margin: 0 }}>
             <label>DESDE</label><input className="inp" type="date" value={rango.desde} onChange={e => setRango({ ...rango, desde: e.target.value })} />
             <label>HASTA</label><input className="inp" type="date" value={rango.hasta} onChange={e => setRango({ ...rango, hasta: e.target.value })} />
@@ -492,7 +501,7 @@ export default function App() {
             {!misHoras || misHoras.detalle.length === 0 ? <p className="empty">Sin turnos en ese rango.</p> : (
               <table className="tbl"><thead><tr><th>FECHA</th><th>OBJETIVO</th><th>ING.</th><th>EG.</th><th>HORAS</th><th>EXTRA</th></tr></thead>
                 <tbody>{misHoras.detalle.map(d => (
-                  <tr key={d.dia}><td className="mono">{fFecha(d.dia)}</td><td>{d.objetivo || "—"}</td><td className="mono green">{d.ingreso}</td><td className="mono red">{d.egreso}</td><td className="mono">{d.hs.toFixed(2)}</td><td className="mono amber">{d.extra > 0 ? "+" + d.extra.toFixed(2) : "—"}</td></tr>
+                  <tr key={d.dia}><td className="mono">{fFecha(d.dia)}</td><td>{d.objetivo || "—"}</td><td className="mono green">{d.ingreso}</td><td className="mono red">{d.egreso}</td><td className="mono">{fmtHoras(d.hs)}</td><td className="mono amber">{d.extra > 0 ? "+" + fmtHoras(d.extra) : "—"}</td></tr>
                 ))}</tbody></table>
             )}
           </div>
@@ -548,7 +557,7 @@ export default function App() {
           <select className="sel" value={orden} onChange={e => setOrden(e.target.value)}>
             <option value="objetivo">Orden: objetivo</option><option value="nombre">Orden: nombre</option><option value="entrada">Orden: entrada</option>
           </select>
-          <label>JORNADA</label><input className="inp" type="number" min="1" max="24" style={{ width: 62 }} value={jornada} onChange={e => setJornada(+e.target.value || 8)} />
+          <label>JORNADA (h)</label><input className="inp" type="number" min="1" max="24" style={{ width: 62 }} value={jornada} onChange={e => setJornada(+e.target.value || 8)} />
           <label>DESDE</label><input className="inp" type="date" value={rango.desde} onChange={e => setRango({ ...rango, desde: e.target.value })} />
           <label>HASTA</label><input className="inp" type="date" value={rango.hasta} onChange={e => setRango({ ...rango, hasta: e.target.value })} />
           <button className="btn amber sm" onClick={exportJefe}>📥 EXCEL</button>
@@ -585,7 +594,7 @@ export default function App() {
                         <span className="green">⬆ {fH(g.entrada)}</span>
                         <span className="red">⬇ {g.enTurno ? "—" : fH(g.salida)}</span>
                         <span className={g.rep === "vencido" ? "red" : g.rep === "porvencer" ? "amber" : ""}>✅ {g.ultimoReporte ? fH(g.ultimoReporte) : "sin reporte"}</span>
-                        {g.enTurno && <span>{hsDesde(g.entrada)?.toFixed(1)}h</span>}
+                        {g.enTurno && <span>{fmtHoras(hsDesde(g.entrada))} h</span>}
                       </div>
                     </div>
                   ))}
