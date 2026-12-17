@@ -1,9 +1,16 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { auth, db } from "./firebase";
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "firebase/auth";
-import { doc, setDoc, getDoc, serverTimestamp, collection, addDoc, updateDoc, query, where, onSnapshot, limit } from "firebase/firestore";
+import { doc, setDoc, getDoc, getDocs, serverTimestamp, collection, addDoc, updateDoc, query, where, orderBy, onSnapshot, limit, Timestamp } from "firebase/firestore";
 
-/* ============ SENTINEL · Control de Guardias · Tablero multi-objetivo ============ */
+/* ===== SENTINEL · Control de Guardias · multi-objetivo · reporte de vida 2h + 30min ===== */
+
+const REPORTE_HS = 2;          // frecuencia esperada del reporte de vida
+const TOLERANCIA_HS = 0.5;     // 30 min de tolerancia antes de marcar VENCIDO
+const LIM_ESTADO = 1000;       // guardias simultáneos en el tablero (subilo si algún día pasás de 1000)
+const LIM_RECIENTES = 300;     // eventos recientes para respaldo/actividad
+const LIM_PROPIOS = 2000;      // historial propio del guardia (~2-3 años de turnos)
+const LIM_EXCEL = 10000;       // tope de filas por exportación
 
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap');
@@ -38,7 +45,7 @@ body{background:var(--bg);color:var(--text);font-family:'Chakra Petch',system-ui
 .chip.alert{color:var(--red);border-color:rgba(255,59,92,.6)}
 .wrap{max-width:1400px;margin:0 auto;padding:20px 18px 60px}
 .h2{font-size:13px;letter-spacing:.2em;font-weight:700;color:var(--muted);text-transform:uppercase;
- border-bottom:1px solid var(--line);padding-bottom:8px;margin:22px 0 12px;display:flex;align-items:center;gap:8px}
+ border-bottom:1px solid var(--line);padding-bottom:8px;margin:22px 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .h2 b{color:var(--text)}
 .card{background:linear-gradient(160deg,var(--surf),var(--surf2));border:1px solid var(--line);border-radius:14px;padding:16px;animation:rise .35s ease both}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -69,7 +76,7 @@ body{background:var(--bg);color:var(--text);font-family:'Chakra Petch',system-ui
 .obj header{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line);background:rgba(255,255,255,.02)}
 .obj header h3{margin:0;font-size:14px;letter-spacing:.1em;color:var(--oc,var(--green));text-transform:uppercase;
  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.obj .body{max-height:360px;overflow-y:auto;padding:4px 12px}
+.obj .body{max-height:380px;overflow-y:auto;padding:4px 12px}
 .g{padding:9px 4px;border-bottom:1px dashed rgba(30,48,80,.7)}
 .g:last-child{border:none}
 .g .n{font-weight:700;font-size:13px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
@@ -87,6 +94,8 @@ body{background:var(--bg);color:var(--text);font-family:'Chakra Petch',system-ui
 .banner.on{background:linear-gradient(135deg,rgba(22,163,74,.25),rgba(61,220,132,.08));border-color:rgba(61,220,132,.5)}
 .banner.off{background:var(--surf)}
 .banner h3{margin:0;font-size:20px;letter-spacing:.14em}
+.prog{height:8px;border-radius:999px;background:var(--bg2);border:1px solid var(--line);overflow:hidden;margin:12px auto 6px;max-width:420px}
+.prog i{display:block;height:100%;transition:width .5s linear}
 .scrim{position:fixed;inset:0;background:rgba(3,6,10,.86);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:100;padding:20px}
 .modal{max-width:420px;width:100%;border:2px solid var(--red);border-radius:16px;padding:26px;text-align:center;
  background:linear-gradient(160deg,var(--surf),var(--surf2));box-shadow:0 0 60px rgba(255,59,92,.35);animation:rise .25s ease}
@@ -116,6 +125,7 @@ details.act summary{cursor:pointer;list-style:none;font-size:12px;letter-spacing
 details.act summary:hover{color:var(--text)}
 details.act[open] summary{border-bottom-left-radius:0;border-bottom-right-radius:0;color:var(--blue)}
 details.act .card{border-top-left-radius:0;border-top-right-radius:0;padding:6px 12px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin:0 0 12px}
 `;
 
 const Estilos = () => <style>{CSS}</style>;
@@ -128,6 +138,8 @@ const hace = n => diaKey(new Date(Date.now() - n * 864e5));
 const fH = ts => ts?.toDate ? ts.toDate().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }) : "—";
 const fF = ts => ts?.toDate ? ts.toDate().toLocaleString("es-AR") : "—";
 const hsDesde = ts => ts?.toDate ? (Date.now() - ts.toDate().getTime()) / 3600000 : null;
+const fmtDur = hs => { const m = Math.max(0, Math.round(hs * 60)); return `${Math.floor(m / 60)}h ${pad(m % 60)}m`; };
+const esHoy = ts => ts?.toDate && diaKey(ts.toDate()) === hoyKey();
 
 function calcular(regs, desde, hasta, jornada) {
   const por = {};
@@ -177,8 +189,11 @@ export default function App() {
   const [confirmar, setConfirmar] = useState(false);
   const [objetivo, setObjetivo] = useState(() => localStorage.getItem("ultimoObjetivo") || "");
   const [alertas, setAlertas] = useState([]);
-  const [registros, setRegistros] = useState([]);
-  const [reportes, setReportes] = useState([]);
+  const [estado, setEstado] = useState([]);       // 1 doc por guardia (fuente del tablero)
+  const [recientes, setRecientes] = useState([]); // eventos recientes (respaldo + actividad)
+  const [reportes, setReportes] = useState([]);   // reportes recientes (respaldo legacy)
+  const [registros, setRegistros] = useState([]); // historial propio del guardia
+  const [miEstado, setMiEstado] = useState(null);
   const [tick, setTick] = useState(0);
   const [busca, setBusca] = useState("");
   const [fObj, setFObj] = useState("todos");
@@ -186,6 +201,8 @@ export default function App() {
   const [orden, setOrden] = useState("objetivo");
   const [jornada, setJornada] = useState(() => +localStorage.getItem("jornada") || 8);
   const [rango, setRango] = useState({ desde: hace(6), hasta: hoyKey() });
+  const prevRep = useRef(null);
+  const syncRef = useRef(false);
 
   useEffect(() => { localStorage.setItem("jornada", jornada); }, [jornada]);
   useEffect(() => { if (!usuario) return; const id = setInterval(() => setTick(t => t + 1), 1000); return () => clearInterval(id); }, [usuario]);
@@ -199,77 +216,147 @@ export default function App() {
         setRol(s.exists() ? (s.data().rol || "guardia") : "guardia");
         setNombrePerfil(s.exists() ? (s.data().nombre || "") : "");
       } catch { setRol("guardia"); }
-    } else { setUsuario(null); setRol(null); setRegistros([]); }
+    } else { setUsuario(null); setRol(null); setRegistros([]); setEstado([]); setMiEstado(null); syncRef.current = false; prevRep.current = null; }
   }), []);
 
+  /* ---- JEFE: tablero en vivo (1 doc por guardia) + recientes ordenados ---- */
   useEffect(() => {
-    if (!usuario) return;
-    if (rol === "jefe") {
-      const u1 = onSnapshot(query(collection(db, "alertas"), where("resuelta", "==", false), limit(30)),
-        s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setAlertas(l); });
-      const u2 = onSnapshot(query(collection(db, "registros"), limit(600)),
-        s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setRegistros(l); });
-      const u3 = onSnapshot(query(collection(db, "reportes_vida"), limit(300)),
-        s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setReportes(l); });
-      return () => { u1(); u2(); u3(); };
-    }
-    if (rol === "guardia") {
-      return onSnapshot(query(collection(db, "registros"), where("guardiaEmail", "==", usuario.email), limit(400)),
-        s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setRegistros(l); });
-    }
+    if (!usuario || rol !== "jefe") return;
+    const uE = onSnapshot(query(collection(db, "estado_guardias"), limit(LIM_ESTADO)),
+      s => setEstado(s.docs.map(d => ({ id: d.id, ...d.data() }))));
+    const uR = onSnapshot(query(collection(db, "registros"), orderBy("hora", "desc"), limit(LIM_RECIENTES)),
+      s => setRecientes(s.docs.map(d => ({ id: d.id, ...d.data() }))));
+    const uP = onSnapshot(query(collection(db, "reportes_vida"), orderBy("hora", "desc"), limit(LIM_RECIENTES)),
+      s => {
+        const l = s.docs.map(d => ({ id: d.id, ...d.data() }));
+        setReportes(l);
+        const first = l[0];
+        if (first && prevRep.current && prevRep.current !== first.id)
+          setMensaje(`✅ Reporte de vida: ${first.guardiaNombre || first.guardiaEmail}${first.objetivo ? " · " + first.objetivo : ""}`);
+        prevRep.current = first?.id || null;
+      });
+    const uA = onSnapshot(query(collection(db, "alertas"), where("resuelta", "==", false), limit(200)),
+      s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setAlertas(l); });
+    return () => { uE(); uR(); uP(); uA(); };
   }, [rol, usuario]);
 
-  /* ---- estado derivado del guardia ---- */
+  /* ---- GUARDIA: historial propio + su estado en vivo ---- */
+  useEffect(() => {
+    if (!usuario || rol !== "guardia") return;
+    const u1 = onSnapshot(query(collection(db, "registros"), where("guardiaEmail", "==", usuario.email), limit(LIM_PROPIOS)),
+      s => { const l = s.docs.map(d => ({ id: d.id, ...d.data() })); l.sort((a, b) => (b.hora?.seconds || 0) - (a.hora?.seconds || 0)); setRegistros(l); });
+    const u2 = onSnapshot(doc(db, "estado_guardias", usuario.uid), s => setMiEstado(s.exists() ? s.data() : null));
+    return () => { u1(); u2(); };
+  }, [rol, usuario]);
+
+  /* ---- migración suave: guardia viejo sin doc de estado lo crea al entrar ---- */
+  useEffect(() => {
+    if (!usuario || rol !== "guardia" || syncRef.current || registros.length === 0) return;
+    syncRef.current = true;
+    (async () => {
+      try {
+        const s = await getDoc(doc(db, "estado_guardias", usuario.uid));
+        if (!s.exists()) {
+          const u = registros[0];
+          await setDoc(doc(db, "estado_guardias", usuario.uid), {
+            email: usuario.email, nombre: nombrePerfil || usuario.email,
+            objetivo: u.objetivo || "Sin objetivo",
+            estado: u.tipo === "ingreso" ? "en_turno" : "fuera",
+            entrada: u.tipo === "ingreso" ? u.hora : null,
+            salida: u.tipo === "egreso" ? u.hora : null,
+            ultimoReporte: null, updatedAt: serverTimestamp()
+          }, { merge: true });
+        }
+      } catch { }
+    })();
+  }, [usuario, rol, registros, nombrePerfil]);
+
+  const marcarEstado = patch => setDoc(doc(db, "estado_guardias", usuario.uid), {
+    email: usuario.email, nombre: nombrePerfil || usuario.email, updatedAt: serverTimestamp(), ...patch
+  }, { merge: true }).catch(() => { });
+
+  /* ---- estado derivado guardia ---- */
   const mioUlt = registros[0];
   const enTurnoMio = mioUlt?.tipo === "ingreso";
   const objActual = enTurnoMio ? (mioUlt.objetivo || "—") : objetivo;
   const hsHoyMias = calcular(registros, hoyKey(), hoyKey(), jornada)[0]?.totalHs || 0;
   const misHoras = calcular(registros, rango.desde, rango.hasta, jornada)[0];
   const objsSugeridos = [...new Set(registros.map(r => r.objetivo).filter(Boolean))];
+  const baseRep = miEstado?.ultimoReporte || (enTurnoMio ? mioUlt?.hora : null);
+  const hsRep = hsDesde(baseRep);
+  const restanteRep = hsRep === null ? null : REPORTE_HS - hsRep;
 
-  /* ---- tablero del jefe ---- */
-  const filaPor = {};
-  registros.forEach(r => {
-    const g = (filaPor[r.guardiaEmail] ||= { email: r.guardiaEmail, nombre: r.guardiaNombre || r.guardiaEmail, objetivo: "Sin objetivo", entrada: null, salida: null, enTurno: false, ult: r });
+  /* ---- tablero jefe: estado por guardia + respaldo legacy ---- */
+  const legacy = {};
+  recientes.forEach(r => {
+    const g = (legacy[r.guardiaEmail] ||= { email: r.guardiaEmail, nombre: r.guardiaNombre || r.guardiaEmail, objetivo: "Sin objetivo", entrada: null, salida: null, enTurno: false, ult: r });
     if (r.guardiaNombre) g.nombre = r.guardiaNombre;
     if (!g.entrada && r.tipo === "ingreso") { g.entrada = r.hora; g.objetivo = r.objetivo || "Sin objetivo"; }
     if (!g.salida && r.tipo === "egreso") g.salida = r.hora;
   });
-  Object.values(filaPor).forEach(g => { g.enTurno = g.ult.tipo === "ingreso"; if (g.enTurno) g.salida = null; });
-  const repPor = {}; reportes.forEach(r => { if (!repPor[r.guardiaEmail]) repPor[r.guardiaEmail] = r; });
-  const alertaPor = {}; alertas.forEach(a => { if (!alertaPor[a.guardiaEmail]) alertaPor[a.guardiaEmail] = a; });
+  Object.values(legacy).forEach(g => { g.enTurno = g.ult.tipo === "ingreso"; if (g.enTurno) g.salida = null; });
+  const repLegacy = {}; reportes.forEach(r => { if (!repLegacy[r.guardiaEmail]) repLegacy[r.guardiaEmail] = r.hora; });
 
-  let filas = Object.values(filaPor).map(g => ({
+  const porEmail = {};
+  estado.forEach(e => {
+    porEmail[e.email] = {
+      email: e.email, nombre: e.nombre || e.email, objetivo: e.objetivo || "Sin objetivo",
+      entrada: e.entrada || null, salida: e.salida || null, enTurno: e.estado === "en_turno",
+      ultimoReporte: e.ultimoReporte || null, ult: { hora: e.updatedAt }
+    };
+  });
+  Object.values(legacy).forEach(g => { if (!porEmail[g.email]) porEmail[g.email] = { ...g, ultimoReporte: repLegacy[g.email] || null }; });
+
+  const alertaPor = {}; alertas.forEach(a => { if (!alertaPor[a.guardiaEmail]) alertaPor[a.guardiaEmail] = a; });
+  const estadoRep = g => {
+    if (!g.enTurno) return null;
+    const hs = hsDesde(g.ultimoReporte);
+    if (hs === null) return "vencido";
+    if (hs > REPORTE_HS + TOLERANCIA_HS) return "vencido";
+    if (hs > REPORTE_HS) return "porvencer";
+    return "ok";
+  };
+
+  let filas = Object.values(porEmail).map(g => ({
     ...g,
-    reporte: repPor[g.email],
     alerta: alertaPor[g.email],
-    sinRep: g.enTurno && (hsDesde(repPor[g.email]?.hora) === null || hsDesde(repPor[g.email]?.hora) > 2),
-    visible: g.enTurno || !!alertaPor[g.email] || (g.ult.hora?.toDate && diaKey(g.ult.hora.toDate()) === hoyKey())
+    rep: estadoRep(g),
+    visible: g.enTurno || !!alertaPor[g.email] || esHoy(g.entrada) || esHoy(g.salida) || esHoy(g.ultimoReporte) || esHoy(g.ult?.hora)
   })).filter(g => g.visible);
 
-  const objetivos = [...new Set(Object.values(filaPor).map(g => g.objetivo))].sort();
+  const objetivos = [...new Set(Object.values(porEmail).map(g => g.objetivo))].sort();
   const q = busca.trim().toLowerCase();
   if (q) filas = filas.filter(g => g.nombre.toLowerCase().includes(q) || g.email.toLowerCase().includes(q) || g.objetivo.toLowerCase().includes(q));
   if (fObj !== "todos") filas = filas.filter(g => g.objetivo === fObj);
   if (fEst === "turno") filas = filas.filter(g => g.enTurno);
   if (fEst === "fuera") filas = filas.filter(g => !g.enTurno);
-  if (fEst === "sinrep") filas = filas.filter(g => g.sinRep);
+  if (fEst === "sinrep") filas = filas.filter(g => g.rep === "vencido");
+  if (fEst === "porvencer") filas = filas.filter(g => g.rep === "porvencer");
   if (fEst === "alerta") filas = filas.filter(g => g.alerta);
   filas.sort((a, b) => orden === "nombre" ? a.nombre.localeCompare(b.nombre)
     : orden === "entrada" ? (b.entrada?.seconds || 0) - (a.entrada?.seconds || 0)
     : a.objetivo.localeCompare(b.objetivo) || a.nombre.localeCompare(b.nombre));
   const grupos = {};
   filas.forEach(g => (grupos[g.objetivo] ||= []).push(g));
-  const enTurnoTotal = Object.values(filaPor).filter(g => g.enTurno).length;
+  const enTurnoTotal = Object.values(porEmail).filter(g => g.enTurno).length;
+  const vencidos = Object.values(porEmail).filter(g => estadoRep(g) === "vencido").length;
 
-  const liq = calcular(registros, rango.desde, rango.hasta, jornada);
-  const exportJefe = () => {
-    const f = ["SENTINEL · Horas trabajadas", `Rango: ${rango.desde} a ${rango.hasta}`, `Jornada: ${jornada}h`, "",
-      "RESUMEN", "Guardia,Objetivo(s),Días,Horas Totales,Horas Extra"];
-    liq.forEach(l => f.push(`"${l.nombre}","${l.objetivos}",${l.detalle.length},${l.totalHs.toFixed(2)},${l.extraHs.toFixed(2)}`));
-    f.push("", "DETALLE POR DÍA", "Fecha,Guardia,Objetivo,Ingreso,Egreso,Horas,Horas Extra,Estado");
-    liq.forEach(l => l.detalle.forEach(d => f.push(`${d.dia},"${l.nombre}","${d.objetivo}",${d.ingreso},${d.egreso},${d.hs.toFixed(2)},${d.extra.toFixed(2)},${d.enCurso ? "EN CURSO" : "CERRADO"}`)));
-    bajarCSV(`horas_${rango.desde}_a_${rango.hasta}.csv`, f); setMensaje("📥 Excel descargado.");
+  /* ---- Excel ---- */
+  const exportJefe = async () => {
+    setMensaje("⏳ Generando Excel…");
+    try {
+      const ini = Timestamp.fromDate(new Date(rango.desde + "T00:00:00"));
+      const fin = Timestamp.fromDate(new Date(rango.hasta + "T23:59:59"));
+      const snap = await getDocs(query(collection(db, "registros"), where("hora", ">=", ini), where("hora", "<=", fin), orderBy("hora", "asc"), limit(LIM_EXCEL)));
+      const liq = calcular(snap.docs.map(d => d.data()), rango.desde, rango.hasta, jornada);
+      const f = ["SENTINEL · Horas trabajadas", `Rango: ${rango.desde} a ${rango.hasta}`, `Jornada: ${jornada}h`, "",
+        "RESUMEN", "Guardia,Objetivo(s),Días,Horas Totales,Horas Extra"];
+      liq.forEach(l => f.push(`"${l.nombre}","${l.objetivos}",${l.detalle.length},${l.totalHs.toFixed(2)},${l.extraHs.toFixed(2)}`));
+      f.push("", "DETALLE POR DÍA", "Fecha,Guardia,Objetivo,Ingreso,Egreso,Horas,Horas Extra,Estado");
+      liq.forEach(l => l.detalle.forEach(d => f.push(`${d.dia},"${l.nombre}","${d.objetivo}",${d.ingreso},${d.egreso},${d.hs.toFixed(2)},${d.extra.toFixed(2)},${d.enCurso ? "EN CURSO" : "CERRADO"}`)));
+      bajarCSV(`horas_${rango.desde}_a_${rango.hasta}.csv`, f);
+      setMensaje(`📥 Excel listo (${liq.length} guardias).`);
+    } catch (e) { setMensaje("❌ " + e.message); }
   };
   const exportMio = () => {
     if (!misHoras) return setMensaje("❌ No hay horas en ese rango.");
@@ -280,6 +367,7 @@ export default function App() {
     bajarCSV(`mis_horas_${rango.desde}_a_${rango.hasta}.csv`, f); setMensaje("📥 Tus horas descargadas.");
   };
 
+  /* ---- acciones ---- */
   const login = async e => {
     e.preventDefault(); setMensaje("");
     try {
@@ -296,11 +384,18 @@ export default function App() {
     if (!ob) return setMensaje("❌ Escribí el objetivo antes de iniciar el turno.");
     localStorage.setItem("ultimoObjetivo", ob);
     await addDoc(collection(db, "registros"), { guardiaEmail: usuario.email, guardiaNombre: nombrePerfil || usuario.email, objetivo: ob, tipo: "ingreso", hora: serverTimestamp(), estado: "activo" });
+    await marcarEstado({ objetivo: ob, estado: "en_turno", entrada: serverTimestamp(), salida: null });
     setMensaje("🟢 Turno iniciado en " + ob + ".");
   };
   const finalizar = async () => {
     await addDoc(collection(db, "registros"), { guardiaEmail: usuario.email, guardiaNombre: nombrePerfil || usuario.email, objetivo: objActual, tipo: "egreso", hora: serverTimestamp(), estado: "inactivo" });
+    await marcarEstado({ estado: "fuera", salida: serverTimestamp() });
     setMensaje("🔴 Turno finalizado.");
+  };
+  const reportar = async () => {
+    await addDoc(collection(db, "reportes_vida"), { guardiaEmail: usuario.email, guardiaNombre: nombrePerfil || usuario.email, objetivo: objActual, tipo: "reporte", hora: serverTimestamp(), estado: "ok" });
+    await marcarEstado({ ultimoReporte: serverTimestamp() });
+    setMensaje("✅ Reporte de vida enviado. Próximo en 2h.");
   };
   const panico = () => {
     setConfirmar(false); setMensaje("📡 Obteniendo GPS…");
@@ -308,17 +403,13 @@ export default function App() {
     navigator.geolocation.getCurrentPosition(async p => {
       try {
         await addDoc(collection(db, "alertas"), {
-          guardiaEmail: usuario.email, guardiaNombre: nombrePerfil || usuario.email, objetivo: objActual, tipo: "PANICO",
+          guardiaEmail: usuario.email, guardiaUid: usuario.uid, guardiaNombre: nombrePerfil || usuario.email, objetivo: objActual, tipo: "PANICO",
           latitud: p.coords.latitude, longitud: p.coords.longitude, precisionMetros: Math.round(p.coords.accuracy),
           hora: serverTimestamp(), resuelta: false
         });
         setMensaje("🚨 ¡ALERTA ENVIADA A LA CENTRAL!");
       } catch (e) { setMensaje("❌ " + e.message); }
     }, e => setMensaje("❌ GPS: " + e.message), { enableHighAccuracy: true, timeout: 10000 });
-  };
-  const reportar = async () => {
-    await addDoc(collection(db, "reportes_vida"), { guardiaEmail: usuario.email, guardiaNombre: nombrePerfil || usuario.email, objetivo: objActual, tipo: "reporte", hora: serverTimestamp(), estado: "ok" });
-    setMensaje("✅ Reporte de vida enviado.");
   };
   const resolver = async id => { await updateDoc(doc(db, "alertas", id), { resuelta: true, resueltaPor: usuario.email }); setMensaje("✅ Alerta resuelta."); };
 
@@ -331,11 +422,16 @@ export default function App() {
       <div className="logo"><Shield /><div className="brand">SENTINEL<small>CONTROL DE GUARDIAS</small></div></div>
       <span className={"chip " + rol}>{rol === "jefe" ? "👔 JEFE" : "🛡️ GUARDIA"}</span>
       {rol === "jefe" && <span className="chip guardia">🟢 {enTurnoTotal} EN TURNO</span>}
+      {rol === "jefe" && vencidos > 0 && <span className="chip alert">⚠️ {vencidos} SIN REPORTE</span>}
       {rol === "jefe" && alertas.length > 0 && <span className="chip alert"><span className="dot" /> {alertas.length}</span>}
       <span className="clock mono"><span className="live" /> {new Date().toLocaleString("es-AR")}</span>
       <button className="btn ghost sm" onClick={salir}>🚪 SALIR</button>
     </div>
   );
+  const BadgeRep = ({ rep, ts }) => rep === "vencido"
+    ? <span className="badge red">🔴 VENCIDO {ts ? "" : "(nunca reportó)"}</span>
+    : rep === "porvencer" ? <span className="badge warn">🟡 REPORTAR YA (tolerancia)</span>
+      : rep === "ok" ? <span className="badge ok">✅ AL DÍA</span> : null;
 
   /* ---------- LOGIN ---------- */
   if (!usuario) return (
@@ -357,53 +453,67 @@ export default function App() {
   );
 
   /* ---------- GUARDIA ---------- */
-  if (rol !== "jefe") return (
-    <div className="app"><Estilos /><Top />
-      <div className="wrap" style={{ maxWidth: 680 }}>
-        <div className={"banner " + (enTurnoMio ? "on" : "off")}>
-          <h3 className={enTurnoMio ? "green" : "mut"}>{enTurnoMio ? "🟢 TURNO ACTIVO" : "⚪ SIN TURNO ACTIVO"}</h3>
-          {enTurnoMio && <p className="mono mut" style={{ margin: "8px 0 0" }}>📍 {objActual} · Entrada {fH(mioUlt.hora)} · Hoy <b className="green">{hsHoyMias.toFixed(2)}h</b>{hsHoyMias > jornada && <b className="amber"> · ＋EXTRA</b>}</p>}
-        </div>
-        <div className="card bar" style={{ marginBottom: 14 }}>
-          <label>📍 OBJETIVO</label>
-          <input className="inp" style={{ flex: 1, minWidth: 180 }} list="objs" placeholder="Ej: Banco Nación · Centro" value={enTurnoMio ? objActual : objetivo} disabled={enTurnoMio} onChange={e => setObjetivo(e.target.value)} />
-          <datalist id="objs">{objsSugeridos.map(o => <option key={o} value={o} />)}</datalist>
-        </div>
-        <div className="actions">
-          <button className="btn green big" onClick={iniciar} disabled={enTurnoMio}><span>▶️</span>INICIAR TURNO</button>
-          <button className="btn red big" onClick={finalizar} disabled={!enTurnoMio}><span>⏹️</span>FINALIZAR TURNO</button>
-          <button className="btn blue big" onClick={reportar}><span>✅</span>REPORTE DE VIDA</button>
-          <button className="btn red big" onClick={() => setConfirmar(true)} style={{ background: "linear-gradient(135deg,#ff3b5c,#b91c3c)" }}><span>🚨</span>PÁNICO</button>
-        </div>
-
-        <div className="h2">⏱️ <b>Mis horas trabajadas</b></div>
-        <div className="card bar" style={{ margin: 0 }}>
-          <label>DESDE</label><input className="inp" type="date" value={rango.desde} onChange={e => setRango({ ...rango, desde: e.target.value })} />
-          <label>HASTA</label><input className="inp" type="date" value={rango.hasta} onChange={e => setRango({ ...rango, hasta: e.target.value })} />
-          <button className="btn amber sm" onClick={exportMio}>📥 EXCEL</button>
-        </div>
-        <div className="card" style={{ marginTop: 14, padding: 6 }}>
-          {!misHoras || misHoras.detalle.length === 0 ? <p className="empty">Sin turnos en ese rango.</p> : (
-            <table className="tbl"><thead><tr><th>FECHA</th><th>OBJETIVO</th><th>ING.</th><th>EG.</th><th>HORAS</th><th>EXTRA</th></tr></thead>
-              <tbody>{misHoras.detalle.map(d => (
-                <tr key={d.dia}><td className="mono">{d.dia}</td><td>{d.objetivo}</td><td className="mono green">{d.ingreso}</td><td className="mono red">{d.egreso}</td><td className="mono">{d.hs.toFixed(2)}</td><td className="mono amber">{d.extra > 0 ? "+" + d.extra.toFixed(2) : "—"}</td></tr>
-              ))}</tbody></table>
-          )}
-        </div>
-      </div>
-      {confirmar && (
-        <div className="scrim"><div className="modal">
-          <h2 className="red" style={{ letterSpacing: ".14em" }}>🚨 ¿CONFIRMAR PÁNICO?</h2>
-          <p className="mut">Se enviará tu ubicación GPS y tu objetivo ({objActual}) a la central.</p>
-          <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
-            <button className="btn red" style={{ flex: 1 }} onClick={panico}>SÍ, ENVIAR</button>
-            <button className="btn ghost" style={{ flex: 1 }} onClick={() => setConfirmar(false)}>CANCELAR</button>
+  if (rol !== "jefe") {
+    const pct = hsRep === null ? 0 : Math.min(100, (hsRep / (REPORTE_HS + TOLERANCIA_HS)) * 100);
+    const colorProg = hsRep === null ? "var(--muted)" : hsRep > REPORTE_HS + TOLERANCIA_HS ? "var(--red)" : hsRep > REPORTE_HS ? "var(--amber)" : "var(--green)";
+    return (
+      <div className="app"><Estilos /><Top />
+        <div className="wrap" style={{ maxWidth: 680 }}>
+          <div className={"banner " + (enTurnoMio ? "on" : "off")}>
+            <h3 className={enTurnoMio ? "green" : "mut"}>{enTurnoMio ? "🟢 TURNO ACTIVO" : "⚪ SIN TURNO ACTIVO"}</h3>
+            {enTurnoMio && <>
+              <p className="mono mut" style={{ margin: "8px 0 0" }}>📍 {objActual} · Entrada {fH(mioUlt.hora)} · Hoy <b className="green">{hsHoyMias.toFixed(2)}h</b>{hsHoyMias > jornada && <b className="amber"> · ＋EXTRA</b>}</p>
+              <div className="prog"><i style={{ width: pct + "%", background: colorProg }} /></div>
+              <p className="mono" style={{ margin: 0, fontSize: 13, color: colorProg }}>
+                {hsRep === null ? "⚠️ Todavía no reportaste vida en este turno"
+                  : restanteRep > 0 ? `✅ Próximo reporte de vida en ${fmtDur(restanteRep)}`
+                    : hsRep <= REPORTE_HS + TOLERANCIA_HS ? `🟡 Reportá ahora · tolerancia hasta ${fmtDur(REPORTE_HS + TOLERANCIA_HS - hsRep)} más`
+                      : "🔴 Reporte VENCIDO · la central está avisada"}
+              </p>
+              <p className="mut" style={{ margin: "4px 0 0", fontSize: 11 }}>Cada 2h · tolerancia 30min · último: {fH(baseRep)}</p>
+            </>}
           </div>
-        </div></div>
-      )}
-      <Toast />
-    </div>
-  );
+          <div className="card bar" style={{ marginBottom: 14 }}>
+            <label>📍 OBJETIVO</label>
+            <input className="inp" style={{ flex: 1, minWidth: 180 }} list="objs" placeholder="Ej: Banco Nación · Centro" value={enTurnoMio ? objActual : objetivo} disabled={enTurnoMio} onChange={e => setObjetivo(e.target.value)} />
+            <datalist id="objs">{objsSugeridos.map(o => <option key={o} value={o} />)}</datalist>
+          </div>
+          <div className="actions">
+            <button className="btn green big" onClick={iniciar} disabled={enTurnoMio}><span>▶️</span>INICIAR TURNO</button>
+            <button className="btn red big" onClick={finalizar} disabled={!enTurnoMio}><span>⏹️</span>FINALIZAR TURNO</button>
+            <button className="btn blue big" onClick={reportar} disabled={!enTurnoMio}><span>✅</span>REPORTE DE VIDA</button>
+            <button className="btn red big" onClick={() => setConfirmar(true)} style={{ background: "linear-gradient(135deg,#ff3b5c,#b91c3c)" }}><span>🚨</span>PÁNICO</button>
+          </div>
+
+          <div className="h2">⏱️ <b>Mis horas trabajadas</b></div>
+          <div className="card bar" style={{ margin: 0 }}>
+            <label>DESDE</label><input className="inp" type="date" value={rango.desde} onChange={e => setRango({ ...rango, desde: e.target.value })} />
+            <label>HASTA</label><input className="inp" type="date" value={rango.hasta} onChange={e => setRango({ ...rango, hasta: e.target.value })} />
+            <button className="btn amber sm" onClick={exportMio}>📥 EXCEL</button>
+          </div>
+          <div className="card" style={{ marginTop: 14, padding: 6 }}>
+            {!misHoras || misHoras.detalle.length === 0 ? <p className="empty">Sin turnos en ese rango.</p> : (
+              <table className="tbl"><thead><tr><th>FECHA</th><th>OBJETIVO</th><th>ING.</th><th>EG.</th><th>HORAS</th><th>EXTRA</th></tr></thead>
+                <tbody>{misHoras.detalle.map(d => (
+                  <tr key={d.dia}><td className="mono">{d.dia}</td><td>{d.objetivo}</td><td className="mono green">{d.ingreso}</td><td className="mono red">{d.egreso}</td><td className="mono">{d.hs.toFixed(2)}</td><td className="mono amber">{d.extra > 0 ? "+" + d.extra.toFixed(2) : "—"}</td></tr>
+                ))}</tbody></table>
+            )}
+          </div>
+        </div>
+        {confirmar && (
+          <div className="scrim"><div className="modal">
+            <h2 className="red" style={{ letterSpacing: ".14em" }}>🚨 ¿CONFIRMAR PÁNICO?</h2>
+            <p className="mut">Se enviará tu ubicación GPS y tu objetivo ({objActual}) a la central.</p>
+            <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
+              <button className="btn red" style={{ flex: 1 }} onClick={panico}>SÍ, ENVIAR</button>
+              <button className="btn ghost" style={{ flex: 1 }} onClick={() => setConfirmar(false)}>CANCELAR</button>
+            </div>
+          </div></div>
+        )}
+        <Toast />
+      </div>
+    );
+  }
 
   /* ---------- JEFE ---------- */
   return (
@@ -436,7 +546,8 @@ export default function App() {
           </select>
           <select className="sel" value={fEst} onChange={e => setFEst(e.target.value)}>
             <option value="todos">Todos</option><option value="turno">🟢 En turno</option><option value="fuera">⚪ Fuera</option>
-            <option value="sinrep">⚠️ Sin reporte</option><option value="alerta">🚨 Con alerta</option>
+            <option value="porvencer">🟡 Por vencer (2h–2:30)</option><option value="sinrep">🔴 Vencidos (+2:30)</option>
+            <option value="alerta">🚨 Con alerta</option>
           </select>
           <select className="sel" value={orden} onChange={e => setOrden(e.target.value)}>
             <option value="objetivo">Orden: objetivo</option><option value="nombre">Orden: nombre</option><option value="entrada">Orden: entrada</option>
@@ -447,7 +558,12 @@ export default function App() {
           <button className="btn amber sm" onClick={exportJefe}>📥 EXCEL</button>
         </div>
 
-        <div className="h2">🗂️ <b>Personal por objetivo</b> <span className="mut" style={{ fontSize: 10 }}>· {filas.length} visible(s) · actividad de hoy + turnos activos</span></div>
+        <div className="h2">🗂️ <b>Personal por objetivo</b> <span className="mut" style={{ fontSize: 10 }}>· {filas.length} visible(s) · hoy + turnos activos</span></div>
+        <div className="legend">
+          <span><span className="badge ok">✅ AL DÍA</span> reportó hace ≤2h</span>
+          <span><span className="badge warn">🟡 POR VENCER</span> entre 2h y 2h30</span>
+          <span><span className="badge red">🔴 VENCIDO</span> +2h30 o nunca reportó</span>
+        </div>
         {Object.keys(grupos).length === 0 ? (
           <div className="card"><p className="empty">Sin actividad hoy ni turnos activos. Cuando un guardia inicie turno en un objetivo, aparece acá agrupado.</p></div>
         ) : (
@@ -467,12 +583,12 @@ export default function App() {
                         {g.enTurno ? <span className="live" /> : <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--muted)", display: "inline-block" }} />}
                         {g.nombre}
                         {g.alerta && <span className="badge red">🚨 PÁNICO</span>}
-                        {g.sinRep && <span className="badge warn">⚠️ +2h SIN REPORTE</span>}
+                        <BadgeRep rep={g.rep} ts={g.ultimoReporte} />
                       </div>
                       <div className="t mono">
                         <span className="green">⬆ {fH(g.entrada)}</span>
                         <span className="red">⬇ {g.enTurno ? "—" : fH(g.salida)}</span>
-                        <span className={g.sinRep ? "amber" : ""}>✅ {g.reporte ? fH(g.reporte.hora) : "sin reporte"}</span>
+                        <span className={g.rep === "vencido" ? "red" : g.rep === "porvencer" ? "amber" : ""}>✅ {g.ultimoReporte ? fH(g.ultimoReporte) : "sin reporte"}</span>
                         {g.enTurno && <span>{hsDesde(g.entrada)?.toFixed(1)}h</span>}
                       </div>
                     </div>
@@ -486,7 +602,7 @@ export default function App() {
         <details className="act">
           <summary>📋 ACTIVIDAD RECIENTE (últimos movimientos)</summary>
           <div className="card">
-            {registros.slice(0, 12).map(r => (
+            {recientes.slice(0, 12).map(r => (
               <div key={r.id} className="row">
                 <span className={"tag " + (r.tipo === "ingreso" ? "in" : "out")}>{r.tipo === "ingreso" ? "🟢 INGRESO" : "🔴 EGRESO"}</span>
                 <span>{r.guardiaNombre || r.guardiaEmail}</span>
