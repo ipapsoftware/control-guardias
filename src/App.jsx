@@ -1,16 +1,17 @@
 import { useState, useEffect, useRef } from "react";
+import * as XLSX from "xlsx";
 import { auth, db } from "./firebase";
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "firebase/auth";
 import { doc, setDoc, getDoc, getDocs, serverTimestamp, collection, addDoc, updateDoc, query, where, orderBy, onSnapshot, limit, Timestamp } from "firebase/firestore";
 
-/* ===== SENTINEL · Control de Guardias · multi-objetivo · reporte de vida 2h + 30min ===== */
+/* ===== SENTINEL · Control de Guardias · Excel claro en .xlsx ===== */
 
-const REPORTE_HS = 2;          // frecuencia esperada del reporte de vida
-const TOLERANCIA_HS = 0.5;     // 30 min de tolerancia antes de marcar VENCIDO
-const LIM_ESTADO = 1000;       // guardias simultáneos en el tablero (subilo si algún día pasás de 1000)
-const LIM_RECIENTES = 300;     // eventos recientes para respaldo/actividad
-const LIM_PROPIOS = 2000;      // historial propio del guardia (~2-3 años de turnos)
-const LIM_EXCEL = 10000;       // tope de filas por exportación
+const REPORTE_HS = 2;
+const TOLERANCIA_HS = 0.5;
+const LIM_ESTADO = 1000;
+const LIM_RECIENTES = 300;
+const LIM_PROPIOS = 2000;
+const LIM_EXCEL = 10000;
 
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap');
@@ -135,11 +136,13 @@ const pad = n => String(n).padStart(2, "0");
 const diaKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const hoyKey = () => diaKey(new Date());
 const hace = n => diaKey(new Date(Date.now() - n * 864e5));
-const fH = ts => ts?.toDate ? ts.toDate().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }) : "—";
-const fF = ts => ts?.toDate ? ts.toDate().toLocaleString("es-AR") : "—";
+const fH = ts => ts?.toDate ? ts.toDate().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }) : "—";
+const fF = ts => ts?.toDate ? ts.toDate().toLocaleString("es-AR", { hour12: false }) : "—";
+const fFecha = k => { const [y, m, d] = k.split("-"); return `${d}/${m}/${y}`; };
 const hsDesde = ts => ts?.toDate ? (Date.now() - ts.toDate().getTime()) / 3600000 : null;
 const fmtDur = hs => { const m = Math.max(0, Math.round(hs * 60)); return `${Math.floor(m / 60)}h ${pad(m % 60)}m`; };
 const esHoy = ts => ts?.toDate && diaKey(ts.toDate()) === hoyKey();
+const r2 = n => Math.round(n * 100) / 100;
 
 function calcular(regs, desde, hasta, jornada) {
   const por = {};
@@ -156,7 +159,7 @@ function calcular(regs, desde, hasta, jornada) {
     let tMs = 0, eMs = 0; const detalle = []; const objs = new Set();
     Object.keys(g.dias).sort().forEach(k => {
       const ev = g.dias[k].sort((a, b) => a.hora.seconds - b.hora.seconds);
-      let ms = 0, ing = null, first = null, last = null, obj = "—";
+      let ms = 0, ing = null, first = null, last = null, obj = "";
       ev.forEach(r => {
         if (r.objetivo) { obj = r.objetivo; objs.add(r.objetivo); }
         if (r.tipo === "ingreso") { ing = r.hora.toDate().getTime(); first ||= fH(r.hora); }
@@ -167,16 +170,26 @@ function calcular(regs, desde, hasta, jornada) {
       tMs += ms; eMs += extra;
       detalle.push({ dia: k, objetivo: obj, ingreso: first || "—", egreso: last || "—", hs: ms / 3600000, extra: extra / 3600000, enCurso: ing !== null });
     });
-    out.push({ email, nombre: g.nombre, objetivos: [...objs].join(" / ") || "—", totalHs: tMs / 3600000, extraHs: eMs / 3600000, detalle });
+    out.push({ email, nombre: g.nombre, objetivos: [...objs].join(" / "), totalHs: tMs / 3600000, extraHs: eMs / 3600000, detalle });
   });
   return out.sort((a, b) => a.nombre.localeCompare(b.nombre));
 }
 
-function bajarCSV(nombre, filas) {
-  const blob = new Blob(["\uFEFF" + filas.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = nombre;
-  document.body.appendChild(a); a.click(); a.remove();
+/* Excel real (.xlsx): columnas separadas, números sumables, sin textos raros */
+function descargarXLSX(nombre, liq, titulo) {
+  const resumen = [["GUARDIA", "DÍAS TRABAJADOS", "HORAS TOTALES", "HORAS EXTRA", "OBJETIVOS"]];
+  liq.forEach(l => resumen.push([l.nombre, l.detalle.length, r2(l.totalHs), r2(l.extraHs), l.objetivos]));
+  resumen.push(["TOTAL", liq.reduce((s, l) => s + l.detalle.length, 0), r2(liq.reduce((s, l) => s + l.totalHs, 0)), r2(liq.reduce((s, l) => s + l.extraHs, 0)), ""]);
+  const detalle = [["FECHA", "GUARDIA", "OBJETIVO", "ENTRADA", "SALIDA", "HORAS", "HORAS EXTRA", "ESTADO"]];
+  liq.forEach(l => l.detalle.forEach(d => detalle.push([fFecha(d.dia), l.nombre, d.objetivo, d.ingreso, d.egreso, r2(d.hs), r2(d.extra), d.enCurso ? "EN CURSO" : "CERRADO"])));
+  const wb = XLSX.utils.book_new();
+  const ws1 = XLSX.utils.aoa_to_sheet(resumen);
+  ws1["!cols"] = [{ wch: 30 }, { wch: 16 }, { wch: 14 }, { wch: 13 }, { wch: 44 }];
+  const ws2 = XLSX.utils.aoa_to_sheet(detalle);
+  ws2["!cols"] = [{ wch: 12 }, { wch: 30 }, { wch: 30 }, { wch: 10 }, { wch: 10 }, { wch: 9 }, { wch: 12 }, { wch: 11 }];
+  XLSX.utils.book_append_sheet(wb, ws1, "RESUMEN");
+  XLSX.utils.book_append_sheet(wb, ws2, "DETALLE POR DIA");
+  XLSX.writeFile(wb, nombre);
 }
 
 export default function App() {
@@ -189,10 +202,10 @@ export default function App() {
   const [confirmar, setConfirmar] = useState(false);
   const [objetivo, setObjetivo] = useState(() => localStorage.getItem("ultimoObjetivo") || "");
   const [alertas, setAlertas] = useState([]);
-  const [estado, setEstado] = useState([]);       // 1 doc por guardia (fuente del tablero)
-  const [recientes, setRecientes] = useState([]); // eventos recientes (respaldo + actividad)
-  const [reportes, setReportes] = useState([]);   // reportes recientes (respaldo legacy)
-  const [registros, setRegistros] = useState([]); // historial propio del guardia
+  const [estado, setEstado] = useState([]);
+  const [recientes, setRecientes] = useState([]);
+  const [reportes, setReportes] = useState([]);
+  const [registros, setRegistros] = useState([]);
   const [miEstado, setMiEstado] = useState(null);
   const [tick, setTick] = useState(0);
   const [busca, setBusca] = useState("");
@@ -219,7 +232,6 @@ export default function App() {
     } else { setUsuario(null); setRol(null); setRegistros([]); setEstado([]); setMiEstado(null); syncRef.current = false; prevRep.current = null; }
   }), []);
 
-  /* ---- JEFE: tablero en vivo (1 doc por guardia) + recientes ordenados ---- */
   useEffect(() => {
     if (!usuario || rol !== "jefe") return;
     const uE = onSnapshot(query(collection(db, "estado_guardias"), limit(LIM_ESTADO)),
@@ -240,7 +252,6 @@ export default function App() {
     return () => { uE(); uR(); uP(); uA(); };
   }, [rol, usuario]);
 
-  /* ---- GUARDIA: historial propio + su estado en vivo ---- */
   useEffect(() => {
     if (!usuario || rol !== "guardia") return;
     const u1 = onSnapshot(query(collection(db, "registros"), where("guardiaEmail", "==", usuario.email), limit(LIM_PROPIOS)),
@@ -249,7 +260,6 @@ export default function App() {
     return () => { u1(); u2(); };
   }, [rol, usuario]);
 
-  /* ---- migración suave: guardia viejo sin doc de estado lo crea al entrar ---- */
   useEffect(() => {
     if (!usuario || rol !== "guardia" || syncRef.current || registros.length === 0) return;
     syncRef.current = true;
@@ -275,7 +285,6 @@ export default function App() {
     email: usuario.email, nombre: nombrePerfil || usuario.email, updatedAt: serverTimestamp(), ...patch
   }, { merge: true }).catch(() => { });
 
-  /* ---- estado derivado guardia ---- */
   const mioUlt = registros[0];
   const enTurnoMio = mioUlt?.tipo === "ingreso";
   const objActual = enTurnoMio ? (mioUlt.objetivo || "—") : objetivo;
@@ -286,7 +295,6 @@ export default function App() {
   const hsRep = hsDesde(baseRep);
   const restanteRep = hsRep === null ? null : REPORTE_HS - hsRep;
 
-  /* ---- tablero jefe: estado por guardia + respaldo legacy ---- */
   const legacy = {};
   recientes.forEach(r => {
     const g = (legacy[r.guardiaEmail] ||= { email: r.guardiaEmail, nombre: r.guardiaNombre || r.guardiaEmail, objetivo: "Sin objetivo", entrada: null, salida: null, enTurno: false, ult: r });
@@ -341,7 +349,6 @@ export default function App() {
   const enTurnoTotal = Object.values(porEmail).filter(g => g.enTurno).length;
   const vencidos = Object.values(porEmail).filter(g => estadoRep(g) === "vencido").length;
 
-  /* ---- Excel ---- */
   const exportJefe = async () => {
     setMensaje("⏳ Generando Excel…");
     try {
@@ -349,25 +356,17 @@ export default function App() {
       const fin = Timestamp.fromDate(new Date(rango.hasta + "T23:59:59"));
       const snap = await getDocs(query(collection(db, "registros"), where("hora", ">=", ini), where("hora", "<=", fin), orderBy("hora", "asc"), limit(LIM_EXCEL)));
       const liq = calcular(snap.docs.map(d => d.data()), rango.desde, rango.hasta, jornada);
-      const f = ["SENTINEL · Horas trabajadas", `Rango: ${rango.desde} a ${rango.hasta}`, `Jornada: ${jornada}h`, "",
-        "RESUMEN", "Guardia,Objetivo(s),Días,Horas Totales,Horas Extra"];
-      liq.forEach(l => f.push(`"${l.nombre}","${l.objetivos}",${l.detalle.length},${l.totalHs.toFixed(2)},${l.extraHs.toFixed(2)}`));
-      f.push("", "DETALLE POR DÍA", "Fecha,Guardia,Objetivo,Ingreso,Egreso,Horas,Horas Extra,Estado");
-      liq.forEach(l => l.detalle.forEach(d => f.push(`${d.dia},"${l.nombre}","${d.objetivo}",${d.ingreso},${d.egreso},${d.hs.toFixed(2)},${d.extra.toFixed(2)},${d.enCurso ? "EN CURSO" : "CERRADO"}`)));
-      bajarCSV(`horas_${rango.desde}_a_${rango.hasta}.csv`, f);
+      if (liq.length === 0) return setMensaje("❌ No hay turnos en ese rango.");
+      descargarXLSX(`SENTINEL_horas_${rango.desde}_a_${rango.hasta}.xlsx`, liq);
       setMensaje(`📥 Excel listo (${liq.length} guardias).`);
     } catch (e) { setMensaje("❌ " + e.message); }
   };
   const exportMio = () => {
     if (!misHoras) return setMensaje("❌ No hay horas en ese rango.");
-    const f = [`SENTINEL · Mis horas · ${misHoras.nombre}`, `Rango: ${rango.desde} a ${rango.hasta}`, "",
-      "Fecha,Objetivo,Ingreso,Egreso,Horas,Horas Extra,Estado"];
-    misHoras.detalle.forEach(d => f.push(`${d.dia},"${d.objetivo}",${d.ingreso},${d.egreso},${d.hs.toFixed(2)},${d.extra.toFixed(2)},${d.enCurso ? "EN CURSO" : "CERRADO"}`));
-    f.push("", `TOTALES,,,,${misHoras.totalHs.toFixed(2)},${misHoras.extraHs.toFixed(2)},`);
-    bajarCSV(`mis_horas_${rango.desde}_a_${rango.hasta}.csv`, f); setMensaje("📥 Tus horas descargadas.");
+    descargarXLSX(`SENTINEL_mis_horas_${rango.desde}_a_${rango.hasta}.xlsx`, [misHoras]);
+    setMensaje("📥 Tus horas descargadas.");
   };
 
-  /* ---- acciones ---- */
   const login = async e => {
     e.preventDefault(); setMensaje("");
     try {
@@ -424,7 +423,7 @@ export default function App() {
       {rol === "jefe" && <span className="chip guardia">🟢 {enTurnoTotal} EN TURNO</span>}
       {rol === "jefe" && vencidos > 0 && <span className="chip alert">⚠️ {vencidos} SIN REPORTE</span>}
       {rol === "jefe" && alertas.length > 0 && <span className="chip alert"><span className="dot" /> {alertas.length}</span>}
-      <span className="clock mono"><span className="live" /> {new Date().toLocaleString("es-AR")}</span>
+      <span className="clock mono"><span className="live" /> {new Date().toLocaleString("es-AR", { hour12: false })}</span>
       <button className="btn ghost sm" onClick={salir}>🚪 SALIR</button>
     </div>
   );
@@ -433,7 +432,6 @@ export default function App() {
     : rep === "porvencer" ? <span className="badge warn">🟡 REPORTAR YA (tolerancia)</span>
       : rep === "ok" ? <span className="badge ok">✅ AL DÍA</span> : null;
 
-  /* ---------- LOGIN ---------- */
   if (!usuario) return (
     <div className="app login"><Estilos />
       <div className="card">
@@ -452,7 +450,6 @@ export default function App() {
     </div>
   );
 
-  /* ---------- GUARDIA ---------- */
   if (rol !== "jefe") {
     const pct = hsRep === null ? 0 : Math.min(100, (hsRep / (REPORTE_HS + TOLERANCIA_HS)) * 100);
     const colorProg = hsRep === null ? "var(--muted)" : hsRep > REPORTE_HS + TOLERANCIA_HS ? "var(--red)" : hsRep > REPORTE_HS ? "var(--amber)" : "var(--green)";
@@ -467,7 +464,7 @@ export default function App() {
               <p className="mono" style={{ margin: 0, fontSize: 13, color: colorProg }}>
                 {hsRep === null ? "⚠️ Todavía no reportaste vida en este turno"
                   : restanteRep > 0 ? `✅ Próximo reporte de vida en ${fmtDur(restanteRep)}`
-                    : hsRep <= REPORTE_HS + TOLERANCIA_HS ? `🟡 Reportá ahora · tolerancia hasta ${fmtDur(REPORTE_HS + TOLERANCIA_HS - hsRep)} más`
+                    : hsRep <= REPORTE_HS + TOLERANCIA_HS ? `🟡 Reportá ahora · tolerancia ${fmtDur(REPORTE_HS + TOLERANCIA_HS - hsRep)} más`
                       : "🔴 Reporte VENCIDO · la central está avisada"}
               </p>
               <p className="mut" style={{ margin: "4px 0 0", fontSize: 11 }}>Cada 2h · tolerancia 30min · último: {fH(baseRep)}</p>
@@ -495,7 +492,7 @@ export default function App() {
             {!misHoras || misHoras.detalle.length === 0 ? <p className="empty">Sin turnos en ese rango.</p> : (
               <table className="tbl"><thead><tr><th>FECHA</th><th>OBJETIVO</th><th>ING.</th><th>EG.</th><th>HORAS</th><th>EXTRA</th></tr></thead>
                 <tbody>{misHoras.detalle.map(d => (
-                  <tr key={d.dia}><td className="mono">{d.dia}</td><td>{d.objetivo}</td><td className="mono green">{d.ingreso}</td><td className="mono red">{d.egreso}</td><td className="mono">{d.hs.toFixed(2)}</td><td className="mono amber">{d.extra > 0 ? "+" + d.extra.toFixed(2) : "—"}</td></tr>
+                  <tr key={d.dia}><td className="mono">{fFecha(d.dia)}</td><td>{d.objetivo || "—"}</td><td className="mono green">{d.ingreso}</td><td className="mono red">{d.egreso}</td><td className="mono">{d.hs.toFixed(2)}</td><td className="mono amber">{d.extra > 0 ? "+" + d.extra.toFixed(2) : "—"}</td></tr>
                 ))}</tbody></table>
             )}
           </div>
@@ -515,7 +512,6 @@ export default function App() {
     );
   }
 
-  /* ---------- JEFE ---------- */
   return (
     <div className="app"><Estilos /><Top />
       <div className="wrap">
